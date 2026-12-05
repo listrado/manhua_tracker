@@ -22,6 +22,12 @@ import {
 // Limite de páginas de capítulos por obra (50 por página = até 2000 capítulos).
 const MAXIMO_DE_PAGINAS = 40
 
+// Salto na numeração a partir do qual os capítulos de cima ficam suspeitos.
+const SALTO_SUSPEITO = 10
+
+// Capítulo da lista do site, com a data em que foi postado.
+export type CapituloManhuatop = CapituloRemoto & { postadoEm: string }
+
 // Tira o escape das aspas para os dados virarem JSON legível.
 function desescapar(html: string): string {
   return html.replaceAll('\\"', '"')
@@ -77,12 +83,12 @@ export function extrairObraManhuatop(html: string, base: string): DadosObra {
 }
 
 // Capítulos de UMA página da lista, e se existe página seguinte.
-export function extrairCapitulosManhuatop(html: string, base: string): { capitulos: CapituloRemoto[]; temMais: boolean } {
+export function extrairCapitulosManhuatop(html: string, base: string): { capitulos: CapituloManhuatop[]; temMais: boolean } {
   const dados = desescapar(html)
-  const capitulos: CapituloRemoto[] = []
+  const capitulos: CapituloManhuatop[] = []
 
   // {"id":"…","mangaId":"…","volumeId":…,"slug":"chapter-297","title":"Chapter 297","extra":"","date":"…","path":"/manhua/…/chapter-297/"}
-  const padrao = /"slug":"([^"]+)","title":"((?:[^"\\]|\\.)*)","extra":"(?:[^"\\]|\\.)*","date":"[^"]*","path":"([^"]+)"/g
+  const padrao = /"slug":"([^"]+)","title":"((?:[^"\\]|\\.)*)","extra":"(?:[^"\\]|\\.)*","date":"([^"]*)","path":"([^"]+)"/g
   for (const m of dados.matchAll(padrao)) {
     const titulo = textoJson(m[2])
     // Capítulo antigo repostado com outro número: não é capítulo novo
@@ -91,12 +97,34 @@ export function extrairCapitulosManhuatop(html: string, base: string): { capitul
     const numero = numeroDoCapitulo(titulo) ?? numeroDoCapitulo(m[1])
     if (numero === null) continue
 
-    capitulos.push({ numero, titulo, url: new URL(m[3], base).toString() })
+    capitulos.push({ numero, titulo, url: new URL(m[4], base).toString(), postadoEm: m[3] })
   }
 
   // "chapters":{"items":[…],"page":1,"hasMore":true,…}
   const mais = dados.match(/"chapters":\{"items":\[[\s\S]*?\],"page":\d+,"hasMore":(true|false)/)
   return { capitulos, temMais: mais?.[1] === 'true' }
+}
+
+// Lote de OUTRA obra enfiado na lista. Em Player Who Returned 10,000 Years
+// Later (2026-12) o site pôs 15 capítulos de outra obra como "Chapter 217" a
+// "Chapter 231", todos no mesmo minuto de 27/09, quando a obra estava no 161:
+// o leitor emendava o 217 depois do 168, e o total falso (231) impedia o selo
+// "novo" dos capítulos de verdade. O sinal: salto grande na numeração e tudo
+// acima dele postado ANTES do capítulo logo abaixo do salto (capítulo de
+// verdade não sai antes do anterior). Devolve em ordem crescente.
+export function descartarLoteDeOutraObra<T extends CapituloManhuatop>(capitulos: T[]): T[] {
+  const ordem = [...capitulos].sort((a, b) => a.numero - b.numero)
+
+  for (let i = 1; i < ordem.length; i++) {
+    const abaixo = ordem[i - 1]
+    if (ordem[i].numero - abaixo.numero <= SALTO_SUSPEITO) continue
+
+    // Data que não dá para ler vira NaN, a comparação falha e nada é descartado
+    const postadoAbaixo = Date.parse(abaixo.postadoEm)
+    if (ordem.slice(i).every((c) => Date.parse(c.postadoEm) < postadoAbaixo)) return ordem.slice(0, i)
+  }
+
+  return ordem
 }
 
 export function extrairPaginasManhuatop(html: string): string[] {
@@ -136,7 +164,7 @@ export function criarManhuatop(slug: string, base: string, http: Http): Adaptado
     // A lista vem de 50 em 50, do capítulo mais novo para o mais antigo
     async listarCapitulos(urlObra, opcoes) {
       const raiz = urlObra.split('?')[0]
-      const porNumero = new Map<number, CapituloRemoto>()
+      const porNumero = new Map<number, CapituloManhuatop>()
 
       // Só os recentes: a primeira página (os 50 capítulos mais novos) basta
       const ultimaPagina = opcoes?.soRecentes ? 1 : MAXIMO_DE_PAGINAS
@@ -151,7 +179,7 @@ export function criarManhuatop(slug: string, base: string, http: Http): Adaptado
         if (!temMais) break
       }
 
-      return [...porNumero.values()].sort((a, b) => a.numero - b.numero)
+      return descartarLoteDeOutraObra([...porNumero.values()]).map(({ numero, titulo, url }) => ({ numero, titulo, url }))
     },
 
     async listarPaginas(urlCapitulo) {

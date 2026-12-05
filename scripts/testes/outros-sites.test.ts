@@ -12,6 +12,7 @@ import {
   extrairPaginasNato,
 } from '../../supabase/functions/_shared/adaptadores/manganato.ts'
 import {
+  descartarLoteDeOutraObra,
   extrairBuscaManhuatop,
   extrairCapitulosManhuatop,
   extrairObraManhuatop,
@@ -146,6 +147,26 @@ test('manhua top: capítulo antigo repostado com outro número não conta como n
   assert.deepEqual(
     capitulos.map((c) => c.numero),
     [259, 10],
+  )
+})
+
+test('manhua top: lote de outra obra com número lá na frente é descartado', () => {
+  // Player Who Returned 10,000 Years Later (2026-12): o 217 a 231 são de outra
+  // obra, postados juntos em 27/09; o 168 de verdade saiu em 29/11.
+  const { capitulos } = extrairCapitulosManhuatop(fixture('manhuatop-lote-outra-obra.html'), 'https://manhuatop.org')
+  assert.ok(capitulos.some((c) => c.numero === 231))
+  assert.equal(capitulos.find((c) => c.numero === 168)?.postadoEm, '2026-11-29T14:00:22Z')
+
+  const numeros = descartarLoteDeOutraObra(capitulos).map((c) => c.numero)
+  assert.equal(numeros.at(-1), 168)
+  assert.ok(!numeros.some((n) => n > 168))
+
+  // Buraco na lista com os capítulos de cima postados DEPOIS (o site ainda
+  // está completando a obra) continua valendo
+  const cap = (numero: number, postadoEm: string) => ({ numero, titulo: `Chapter ${numero}`, url: `u${numero}`, postadoEm })
+  assert.deepEqual(
+    descartarLoteDeOutraObra([cap(90, '2026-03-01'), cap(40, '2026-01-01'), cap(41, '2026-01-08')]).map((c) => c.numero),
+    [40, 41, 90],
   )
 })
 
