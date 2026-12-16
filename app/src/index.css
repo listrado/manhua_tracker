@@ -250,6 +250,37 @@ button.secundario {
   background: #e5484d;
 }
 
+/* Aba "Baixadas": o que está guardado de cada obra e os botões de apagar */
+.baixadas-total {
+  padding: 8px 4px 0;
+}
+
+.baixada-detalhe {
+  display: grid;
+  gap: 8px;
+  padding: 4px 4px 12px 70px;
+  border-bottom: 1px solid var(--borda);
+}
+
+.baixada-botoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.baixada-botoes button {
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+button.secundario.perigo {
+  color: var(--erro);
+  border-color: #6b2b31;
+}
+
 /* Marca os animes na lista (abrem no player, não no leitor) */
 .selo-anime {
   background: #8a5cf6;

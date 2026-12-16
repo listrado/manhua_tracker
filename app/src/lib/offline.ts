@@ -178,6 +178,36 @@ export async function apagarObra(obraId: number): Promise<void> {
   await concluir(transacao)
 }
 
+// Libera o espaço de alguns capítulos de uma obra (as imagens e o registro de
+// cada um). A cópia da obra e a capa ficam: a obra continua aparecendo como
+// baixada enquanto sobrar algum capítulo.
+export async function apagarCapitulos(obraId: number, numeros: number[]): Promise<void> {
+  if (numeros.length === 0) return
+  const banco = await abrir()
+  const transacao = banco.transaction(['paginas', 'capitulos'], 'readwrite')
+
+  for (const numero of numeros) {
+    // Todas as páginas do capítulo: de [obraId, numero] até [obraId, numero, <qualquer>]
+    transacao.objectStore('paginas').delete(IDBKeyRange.bound([obraId, numero], [obraId, numero, []]))
+    transacao.objectStore('capitulos').delete([obraId, numero])
+  }
+  await concluir(transacao)
+}
+
+// Números em faixas, para caber numa linha: [1,2,3,7,9,10] -> "1–3, 7, 9–10"
+export function emFaixas(numeros: number[]): string {
+  const ordenados = [...numeros].sort((a, b) => a - b)
+  const faixas: string[] = []
+
+  for (let i = 0; i < ordenados.length; i++) {
+    const inicio = ordenados[i]
+    // Estica a faixa enquanto o próximo for o inteiro seguinte
+    while (i + 1 < ordenados.length && ordenados[i + 1] === ordenados[i] + 1) i++
+    faixas.push(ordenados[i] === inicio ? String(inicio) : `${inicio}–${ordenados[i]}`)
+  }
+  return faixas.join(', ')
+}
+
 // "340 MB", "1,2 GB"
 export function formatarBytes(bytes: number): string {
   const mb = bytes / (1024 * 1024)

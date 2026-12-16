@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Logo } from '../componentes/Logo'
+import { estadoDoDownload, pararDownload } from '../lib/baixar'
 import {
   CRITERIOS,
   estaEmDia,
@@ -14,7 +15,19 @@ import {
   type Ordenacao,
 } from '../lib/ordenacao'
 import { guardarCapasQueFaltam, URL_CAPAS, type Capitulo, type ObraLeitor } from '../lib/dados'
-import { formatarBytes, lerCapas, obrasGuardadas, resumoPorObra, type CapaGuardada, type ResumoOffline } from '../lib/offline'
+import {
+  apagarCapitulos,
+  apagarObra,
+  capitulosDaObra,
+  emFaixas,
+  formatarBytes,
+  lerCapas,
+  obrasGuardadas,
+  resumoPorObra,
+  type CapaGuardada,
+  type CapituloGuardado,
+  type ResumoOffline,
+} from '../lib/offline'
 import { comPrazo, semConexao } from '../lib/rede'
 import { supabase } from '../lib/supabase'
 
@@ -45,11 +58,14 @@ type Obra = {
   fontes: Fonte[]
 }
 
-type Aba = 'lendo' | 'nao_iniciada'
+// "baixadas" não é um status da obra: mostra as obras (de qualquer aba) que têm
+// algo guardado no aparelho, com o que está guardado e os botões de apagar
+type Aba = 'lendo' | 'nao_iniciada' | 'baixadas'
 
 const ABAS: { id: Aba; nome: string }[] = [
   { id: 'lendo', nome: 'Lendo' },
-  { id: 'nao_iniciada', nome: 'Para ler depois' },
+  { id: 'nao_iniciada', nome: 'Ler depois' },
+  { id: 'baixadas', nome: 'Baixadas' },
 ]
 
 // Quanto a biblioteca espera pelo servidor antes de entrar no modo offline
@@ -130,9 +146,87 @@ function Capa({ src }: { src: string | null }) {
   return <img className="capa" src={src} alt="" loading="lazy" onError={() => setFalhou(true)} />
 }
 
-type PropsItem = { obra: Obra; noAparelho: ResumoOffline | null; capaLocal: string | null }
+// Aba "Baixadas": o que exatamente desta obra está no aparelho e os botões
+// para liberar espaço (funciona com ou sem internet).
+function GerenciarBaixada({ obra, aoApagar }: { obra: Obra; aoApagar: () => void }) {
+  const [guardados, setGuardados] = useState<CapituloGuardado[] | null>(null)
+  // Qual botão está esperando o segundo toque para confirmar
+  const [confirmar, setConfirmar] = useState<'lidos' | 'tudo' | null>(null)
+  const [apagando, setApagando] = useState(false)
+  const [erro, setErro] = useState<string | null>(null)
 
-function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
+  useEffect(() => {
+    let cancelado = false
+    capitulosDaObra(obra.id)
+      .then((mapa) => {
+        if (!cancelado) setGuardados([...mapa.values()])
+      })
+      .catch((e: Error) => {
+        if (!cancelado) setErro(e.message)
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [obra.id])
+
+  if (guardados === null) return erro ? <p className="baixada-detalhe erro pequeno">{erro}</p> : null
+
+  const anime = obra.tipo === 'anime'
+  const completos = guardados.filter((c) => c.completo)
+  const incompletos = guardados.filter((c) => !c.completo)
+  // Já lidos: até o capítulo atual da obra
+  const lidos = guardados.filter((c) => obra.capitulo_atual !== null && c.numero <= obra.capitulo_atual)
+  const bytes = (lista: CapituloGuardado[]) => lista.reduce((soma, c) => soma + c.bytes, 0)
+
+  async function apagar(qual: 'lidos' | 'tudo') {
+    // Primeiro toque só arma o botão; o segundo apaga
+    if (confirmar !== qual) {
+      setConfirmar(qual)
+      return
+    }
+    setConfirmar(null)
+    setApagando(true)
+    setErro(null)
+    try {
+      // Download desta obra em andamento: para antes, senão ele grava de novo
+      if (estadoDoDownload()?.obraId === obra.id) pararDownload()
+      if (qual === 'tudo' || lidos.length === guardados!.length) await apagarObra(obra.id)
+      else await apagarCapitulos(obra.id, lidos.map((c) => c.numero))
+      aoApagar()
+    } catch (e) {
+      setErro(`Não foi possível apagar: ${e instanceof Error ? e.message : String(e)}`)
+      setApagando(false)
+    }
+  }
+
+  return (
+    <div className="baixada-detalhe">
+      <span className="suave pequeno">
+        {anime ? 'Ep.' : 'Cap.'} {emFaixas(completos.map((c) => c.numero)) || 'nenhum completo'}
+        {incompletos.length > 0 && ` · incompletos: ${emFaixas(incompletos.map((c) => c.numero))}`}
+      </span>
+
+      <div className="baixada-botoes">
+        {lidos.length > 0 && (
+          <button type="button" className="secundario" disabled={apagando} onClick={() => void apagar('lidos')}>
+            {confirmar === 'lidos'
+              ? 'Tocar de novo para apagar'
+              : `Apagar lidos (${lidos.length}, ${formatarBytes(bytes(lidos))})`}
+          </button>
+        )}
+        <button type="button" className="secundario perigo" disabled={apagando} onClick={() => void apagar('tudo')}>
+          {apagando ? 'Apagando…' : confirmar === 'tudo' ? 'Tocar de novo para apagar' : `Apagar tudo (${formatarBytes(bytes(guardados))})`}
+        </button>
+      </div>
+
+      {erro && <span className="erro pequeno">{erro}</span>}
+    </div>
+  )
+}
+
+type PropsItem = { obra: Obra; noAparelho: ResumoOffline | null; capaLocal: string | null; extra?: ReactNode }
+
+function ItemObra({ obra, noAparelho, capaLocal, extra }: PropsItem) {
   const link = linkDaObra(obra)
   const fracao = fracaoLida(obra)
   const quente = estaQuente(obra)
@@ -183,6 +277,7 @@ function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
         <a className="obra" href={anime ? `#/anime/${obra.id}` : `#/obra/${obra.id}`}>
           {conteudo}
         </a>
+        {extra}
       </li>
     )
   }
@@ -197,6 +292,7 @@ function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
       ) : (
         <div className="obra">{conteudo}</div>
       )}
+      {extra}
     </li>
   )
 }
@@ -211,6 +307,8 @@ export function TelaBiblioteca() {
   const [noAparelho, setNoAparelho] = useState<Map<number, ResumoOffline> | null>(null)
   // Capas guardadas no aparelho, já como endereços que a <img> entende
   const [capas, setCapas] = useState<Map<number, string>>(() => new Map())
+  // Muda a cada exclusão na aba "Baixadas": relê o que está no aparelho
+  const [versaoAparelho, setVersaoAparelho] = useState(0)
 
   // Modo offline: sem internet, só as obras baixadas aparecem
   const [modoOffline, setModoOffline] = useState(false)
@@ -254,7 +352,7 @@ export function TelaBiblioteca() {
       cancelado = true
       for (const endereco of enderecos) URL.revokeObjectURL(endereco)
     }
-  }, [])
+  }, [versaoAparelho])
 
   // A lista de obras: do servidor; sem internet, do aparelho (modo offline)
   useEffect(() => {
@@ -331,8 +429,9 @@ export function TelaBiblioteca() {
     const termo = normalizar(busca)
 
     const filtradas = (obras ?? []).filter((obra) => {
-      if (modoOffline) {
-        if ((noAparelho?.get(obra.id)?.capitulos ?? 0) === 0) return false
+      if (modoOffline || aba === 'baixadas') {
+        // Conta também obra só com capítulo incompleto: ela ocupa espaço
+        if ((noAparelho?.get(obra.id)?.bytes ?? 0) === 0) return false
       } else {
         if (obra.status !== aba) return false
         if (esconderEmDia && estaEmDia(obra)) return false
@@ -344,8 +443,13 @@ export function TelaBiblioteca() {
     return ordenar(filtradas, ordenacao)
   }, [obras, aba, busca, ordenacao, esconderEmDia, modoOffline, noAparelho])
 
-  const total = (id: Aba) => (obras ?? []).filter((o) => o.status === id).length
-  const totalBaixadas = (obras ?? []).filter((o) => (noAparelho?.get(o.id)?.capitulos ?? 0) > 0).length
+  const totalBaixadas = (obras ?? []).filter((o) => (noAparelho?.get(o.id)?.bytes ?? 0) > 0).length
+  const total = (id: Aba) => (id === 'baixadas' ? totalBaixadas : (obras ?? []).filter((o) => o.status === id).length)
+  // Espaço ocupado por tudo o que está baixado
+  const bytesNoAparelho = [...(noAparelho?.values() ?? [])].reduce((soma, r) => soma + r.bytes, 0)
+  // Aba "Baixadas" (ou modo offline, que só mostra as baixadas): cada obra vem
+  // com o que está guardado e os botões de apagar
+  const gerenciando = modoOffline || aba === 'baixadas'
   // No modo offline a lista depende do que está no aparelho
   const carregando = obras === null || (modoOffline && noAparelho === null)
 
@@ -387,9 +491,9 @@ export function TelaBiblioteca() {
             onChange={(e) => setBusca(e.target.value)}
           />
 
-          {/* Esconde as obras em que já se leu tudo o que foi lançado (no modo
-              offline não se aplica: lá aparecem todas as baixadas) */}
-          {!modoOffline && (
+          {/* Esconde as obras em que já se leu tudo o que foi lançado (nas
+              baixadas não se aplica: lá aparecem todas) */}
+          {!gerenciando && (
             <button
               type="button"
               className={esconderEmDia ? 'secundario filtro ligado' : 'secundario filtro'}
@@ -454,9 +558,16 @@ export function TelaBiblioteca() {
 
       {carregando && <p className="suave aviso">Carregando…</p>}
 
+      {/* Quanto tudo o que está baixado ocupa no aparelho */}
+      {gerenciando && !carregando && totalBaixadas > 0 && (
+        <p className="suave pequeno baixadas-total">
+          No aparelho: {totalBaixadas} {totalBaixadas === 1 ? 'obra' : 'obras'}, {formatarBytes(bytesNoAparelho)}
+        </p>
+      )}
+
       {!carregando && visiveis.length === 0 && (
         <p className="suave aviso">
-          {modoOffline && totalBaixadas === 0
+          {gerenciando && totalBaixadas === 0
             ? 'Nenhuma obra baixada no aparelho. Para ler sem internet, abra a obra com internet e use o menu ☰ › Baixar para ler offline.'
             : 'Nenhuma obra aqui.'}
         </p>
@@ -464,7 +575,18 @@ export function TelaBiblioteca() {
 
       <ul className="lista">
         {visiveis.map((obra) => (
-          <ItemObra key={obra.id} obra={obra} noAparelho={noAparelho?.get(obra.id) ?? null} capaLocal={capas.get(obra.id) ?? null} />
+          <ItemObra
+            key={obra.id}
+            obra={obra}
+            noAparelho={noAparelho?.get(obra.id) ?? null}
+            capaLocal={capas.get(obra.id) ?? null}
+            extra={
+              gerenciando && (
+                // A key relê o que está guardado depois de cada exclusão
+                <GerenciarBaixada key={versaoAparelho} obra={obra} aoApagar={() => setVersaoAparelho((v) => v + 1)} />
+              )
+            }
+          />
         ))}
       </ul>
     </main>
