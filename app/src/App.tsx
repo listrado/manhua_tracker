@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useRota } from './lib/rota'
 import { lerSenhaGuardada } from './lib/senha'
 import { supabaseConfigurado } from './lib/supabase'
+import { TelaAnime } from './telas/TelaAnime'
 import { TelaBiblioteca } from './telas/TelaBiblioteca'
 import { TelaLeitor } from './telas/TelaLeitor'
 import { TelaSenha } from './telas/TelaSenha'
@@ -37,6 +38,11 @@ export default function App() {
   // A key faz o leitor recomeçar do zero ao trocar de obra.
   if (rota.tela === 'obra') {
     return <TelaLeitor key={rota.obraId} obraId={rota.obraId} aoPerderAcesso={() => setLiberado(false)} />
+  }
+
+  // #/anime/<id> abre o player
+  if (rota.tela === 'anime') {
+    return <TelaAnime key={rota.obraId} obraId={rota.obraId} aoPerderAcesso={() => setLiberado(false)} />
   }
 
   return <TelaBiblioteca />

@@ -8,6 +8,9 @@
 export type ResultadoBusca = { titulo: string; url: string; capaUrl: string | null }
 export type DadosObra = { titulo: string; capaUrl: string | null; titulosAlternativos: string[] }
 export type CapituloRemoto = { numero: number; titulo: string; url: string }
+// Vídeo de um episódio de anime. audio: "dublado" ou "legendado".
+// url: playlist HLS (.m3u8, mesmo quando o nome termina em outra coisa).
+export type VideoEpisodio = { audio: string; url: string; qualidades: string[] }
 
 export interface Adaptador {
   slug: string
@@ -22,6 +25,10 @@ export interface Adaptador {
   // nome (mais de um quando o site pode escrever o nome de jeitos diferentes).
   // Serve quando a busca do site não acha nada ou não existe.
   urlsProvaveis?(titulo: string): string[]
+
+  // Só nos sites de anime: os vídeos do episódio, um por áudio. Nesses sites
+  // "capítulo" é o episódio e listarPaginas não se aplica.
+  listarVideos?(urlEpisodio: string): Promise<VideoEpisodio[]>
 }
 
 // Quem chama fornece o acesso à rede. É aqui que ficam o intervalo entre

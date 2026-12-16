@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 
 // O GitHub Pages não redireciona rotas de SPA, então a rota mora no hash:
-// "#/" é a biblioteca, "#/obra/123" é o leitor da obra 123.
-export type Rota = { tela: 'biblioteca' } | { tela: 'obra'; obraId: number }
+// "#/" é a biblioteca, "#/obra/123" é o leitor da obra 123 e "#/anime/123" é
+// o player do anime 123.
+export type Rota = { tela: 'biblioteca' } | { tela: 'obra' | 'anime'; obraId: number }
 
 export function lerRota(hash: string): Rota {
   const partes = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
 
-  // #/obra/<id>
-  if (partes[0] === 'obra' && /^\d+$/.test(partes[1] ?? '')) {
-    return { tela: 'obra', obraId: Number(partes[1]) }
+  // #/obra/<id> ou #/anime/<id>
+  if ((partes[0] === 'obra' || partes[0] === 'anime') && /^\d+$/.test(partes[1] ?? '')) {
+    return { tela: partes[0], obraId: Number(partes[1]) }
   }
 
   // Qualquer outra coisa cai na biblioteca

@@ -2,7 +2,8 @@
 
 Leitor pessoal de mangás e manhuas: um PWA de um usuário só, feito para o iPhone.
 Guarda a biblioteca, acha os links das obras nos sites, baixa a obra aberta para o
-aparelho e lê offline.
+aparelho e lê offline. Também toca anime (AnimeFire) num player próprio: veja
+[docs/anime-animefire.md](docs/anime-animefire.md).
 
 Estado atual: **fase 1 (base)** — banco, RLS, login e deploy do app vazio.
 
@@ -72,8 +73,6 @@ Pedidos do dono que ficaram anotados, ainda sem implementação:
   para o aparelho (IndexedDB), o leitor ler de lá e o app instalável (PWA).
 - **Tela "Confirmar"**: os resultados de busca em dúvida ficam na tabela `candidatos`,
   ainda sem tela para aceitar ou recusar.
-- **Assistir anime pelo AnimeFire**, começando por Black Clover. O que já se sabe do
-  site e os passos estão em [docs/anime-animefire.md](docs/anime-animefire.md).
 - **Adaptadores que faltam**: MANHWATOP, Vortex Scans, Asura, Kayn Scans, Roliascan,
   ManhwaGalaxy, MangaFox e MangaDex.
 

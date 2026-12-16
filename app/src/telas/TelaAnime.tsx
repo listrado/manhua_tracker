@@ -1,0 +1,350 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  carregarObraECapitulos,
+  carregarVideos,
+  ErroSenhaIncorreta,
+  lerAudioPreferido,
+  lerPosicaoAnime,
+  marcarLido,
+  salvarAudioPreferido,
+  salvarPosicaoAnime,
+  type Capitulo,
+  type ObraLeitor,
+  type VideoEpisodio,
+} from '../lib/dados'
+import { ErroSemRede } from '../lib/rede'
+import { esquecerSenha } from '../lib/senha'
+
+// Player de anime: o vídeo do episódio toca aqui mesmo, num <video>, em vez de
+// abrir o site de origem (que é cheio de anúncios). O vídeo é HLS, que o
+// Safari do iPhone toca sozinho. Episódio assistido conta como capítulo lido.
+
+// Passou desta fração do episódio (o resto costuma ser o encerramento): conta
+// como assistido.
+const FRACAO_ASSISTIDO = 0.9
+// De quanto em quanto tempo o ponto do vídeo é gravado no aparelho.
+const SALVAR_POSICAO_MS = 5000
+// Ponto salvo muito no começo ou muito no fim não vale a pena retomar.
+const RETOMAR_MINIMO_S = 5
+const RETOMAR_FOLGA_FIM_S = 15
+
+type EstadoVideo =
+  | { estado: 'carregando' }
+  | { estado: 'pronto'; videos: VideoEpisodio[]; urlSite: string | null }
+  | { estado: 'erro'; mensagem: string }
+
+const NOMES_AUDIO: Record<string, string> = { dublado: 'Dublado', legendado: 'Legendado' }
+
+// Episódio para abrir: o que estava sendo assistido; senão o primeiro não
+// assistido; senão o último.
+function episodioInicial(obraId: number, capitulos: Capitulo[]): number {
+  const salvo = lerPosicaoAnime(obraId)
+  if (salvo && capitulos.some((c) => c.numero === salvo.numero)) return salvo.numero
+  return (capitulos.find((c) => !c.lido) ?? capitulos[capitulos.length - 1]).numero
+}
+
+export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerderAcesso: () => void }) {
+  const [obra, setObra] = useState<ObraLeitor | null>(null)
+  const [capitulos, setCapitulos] = useState<Capitulo[]>([])
+  const [erroObra, setErroObra] = useState<{ mensagem: string; semRede: boolean } | null>(null)
+  // Número do episódio aberto
+  const [numero, setNumero] = useState<number | null>(null)
+  const [resultado, setResultado] = useState<{ chave: string; video: EstadoVideo } | null>(null)
+  const [audio, setAudio] = useState(() => lerAudioPreferido())
+  const [tentativa, setTentativa] = useState(0)
+  // Pedido em que o <video> não conseguiu tocar o endereço
+  const [falhaNaChave, setFalhaNaChave] = useState<string | null>(null)
+  const [aviso, setAviso] = useState<string | null>(null)
+
+  const elementoVideo = useRef<HTMLVideoElement>(null)
+  const ultimoSalvo = useRef(0)
+  // Já marcou este episódio como assistido nesta sessão (não repete a cada segundo)
+  const jaMarcou = useRef<number | null>(null)
+  // Ao acabar um episódio o próximo começa sozinho
+  const tocarAoCarregar = useRef(false)
+  const itemAtual = useRef<HTMLLIElement>(null)
+  const elementoLista = useRef<HTMLUListElement>(null)
+
+  // A obra e os episódios
+  useEffect(() => {
+    let cancelado = false
+    carregarObraECapitulos(obraId)
+      .then(({ obra, capitulos }) => {
+        if (cancelado) return
+        setObra(obra)
+        setCapitulos(capitulos)
+        if (capitulos.length > 0) setNumero(episodioInicial(obraId, capitulos))
+      })
+      .catch((e: Error) => {
+        if (!cancelado) setErroObra({ mensagem: e.message, semRede: e instanceof ErroSemRede })
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [obraId])
+
+  const capitulo = capitulos.find((c) => c.numero === numero) ?? null
+  const indice = capitulo ? capitulos.indexOf(capitulo) : -1
+  const anterior = indice > 0 ? capitulos[indice - 1] : null
+  const proximo = indice >= 0 && indice < capitulos.length - 1 ? capitulos[indice + 1] : null
+
+  // Os vídeos do episódio aberto (o link expira: pede de novo a cada episódio).
+  // O resultado vem marcado com a chave do pedido: se o episódio (ou a
+  // tentativa) mudou, o que estava guardado é de outro pedido e a tela mostra
+  // "carregando".
+  const capituloId = capitulo?.id ?? null
+  const chave = `${capituloId}-${tentativa}`
+  useEffect(() => {
+    if (capituloId === null) return
+    let cancelado = false
+
+    carregarVideos(capituloId)
+      .then(({ videos, urlSite }) => {
+        if (!cancelado) setResultado({ chave, video: { estado: 'pronto', videos, urlSite } })
+      })
+      .catch((e: Error) => {
+        if (!cancelado) setResultado({ chave, video: { estado: 'erro', mensagem: e.message } })
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [capituloId, chave])
+
+  const video: EstadoVideo = resultado?.chave === chave ? resultado.video : { estado: 'carregando' }
+  const falhaPlayer = falhaNaChave === chave
+
+  // A lista rola até o episódio aberto (só a lista: a página fica parada, com
+  // o player à vista)
+  useEffect(() => {
+    const lista = elementoLista.current
+    const item = itemAtual.current
+    if (lista && item) lista.scrollTop = item.offsetTop - lista.clientHeight / 2 + item.clientHeight / 2
+  }, [numero, capitulos.length])
+
+  // O vídeo do áudio escolhido; se ele não existe para este episódio, o outro
+  const videos = video.estado === 'pronto' ? video.videos : []
+  const escolhido = videos.find((v) => v.audio === audio) ?? videos[0] ?? null
+
+  // Marca ou desmarca o episódio como assistido
+  const aoMarcar = useCallback(
+    (alvo: Capitulo, lido: boolean) => {
+      const aplicar = (valor: boolean) => setCapitulos((lista) => lista.map((c) => (c.id === alvo.id ? { ...c, lido: valor } : c)))
+
+      // Mostra na hora; se o banco recusar, desfaz
+      aplicar(lido)
+      setAviso(null)
+
+      marcarLido(alvo.id, lido).catch((e: Error) => {
+        aplicar(!lido)
+        if (e instanceof ErroSenhaIncorreta) {
+          esquecerSenha()
+          aoPerderAcesso()
+          return
+        }
+        setAviso(`Não foi possível salvar o episódio ${alvo.numero} (sem internet?): ${e.message}`)
+      })
+    },
+    [aoPerderAcesso],
+  )
+
+  function abrirEpisodio(novo: number) {
+    jaMarcou.current = null
+    ultimoSalvo.current = 0
+    salvarPosicaoAnime(obraId, { numero: novo, segundos: 0 })
+    setNumero(novo)
+  }
+
+  function trocarAudio(novo: string) {
+    // Guarda onde estava, para o outro áudio continuar do mesmo ponto
+    const el = elementoVideo.current
+    if (el && numero !== null) salvarPosicaoAnime(obraId, { numero, segundos: el.currentTime })
+    tocarAoCarregar.current = el ? !el.paused : false
+    salvarAudioPreferido(novo)
+    setAudio(novo)
+  }
+
+  // Vídeo pronto: volta ao ponto salvo e, vindo do episódio anterior, já toca
+  function aoCarregarVideo() {
+    const el = elementoVideo.current
+    if (!el || numero === null) return
+
+    const salvo = lerPosicaoAnime(obraId)
+    if (salvo?.numero === numero && salvo.segundos > RETOMAR_MINIMO_S && salvo.segundos < el.duration - RETOMAR_FOLGA_FIM_S) {
+      el.currentTime = salvo.segundos
+    }
+    if (tocarAoCarregar.current) {
+      tocarAoCarregar.current = false
+      void el.play().catch(() => {})
+    }
+  }
+
+  // Enquanto toca: grava o ponto de tempos em tempos e, perto do fim, marca
+  // o episódio como assistido
+  function aoAvancar() {
+    const el = elementoVideo.current
+    if (!el || !capitulo) return
+
+    if (Date.now() - ultimoSalvo.current > SALVAR_POSICAO_MS) {
+      ultimoSalvo.current = Date.now()
+      salvarPosicaoAnime(obraId, { numero: capitulo.numero, segundos: el.currentTime })
+    }
+
+    if (el.duration > 0 && el.currentTime / el.duration >= FRACAO_ASSISTIDO && jaMarcou.current !== capitulo.id) {
+      jaMarcou.current = capitulo.id
+      if (!capitulo.lido) aoMarcar(capitulo, true)
+    }
+  }
+
+  // Acabou o episódio: abre o próximo, que começa sozinho
+  function aoTerminar() {
+    if (!proximo) return
+    tocarAoCarregar.current = true
+    abrirEpisodio(proximo.numero)
+  }
+
+  if (erroObra) {
+    return (
+      <main className="tela-centro">
+        <section className="cartao">
+          <p className="erro">Não foi possível abrir o anime: {erroObra.mensagem}</p>
+          {erroObra.semRede && <p className="suave pequeno">Anime só toca com internet.</p>}
+          <a href="#/">‹ Biblioteca</a>
+        </section>
+      </main>
+    )
+  }
+
+  if (!obra) return <main className="tela-centro suave">Carregando…</main>
+
+  if (capitulos.length === 0 || !capitulo) {
+    return (
+      <main className="tela-centro">
+        <section className="cartao">
+          <h1>{obra.titulo}</h1>
+          <p className="suave">Este anime ainda não tem episódios cadastrados.</p>
+          <a href="#/">‹ Biblioteca</a>
+        </section>
+      </main>
+    )
+  }
+
+  const urlSite = video.estado === 'pronto' ? video.urlSite : null
+
+  return (
+    <main className="anime">
+      <header className="anime-topo">
+        <a className="menu-voltar" href="#/">
+          ‹ Biblioteca
+        </a>
+        <span className="anime-titulo">{obra.titulo}</span>
+      </header>
+
+      {/* Player: proporção 16:9 reservada, para a página não pular ao carregar */}
+      <div className="anime-player">
+        {video.estado === 'carregando' && <p className="suave">Carregando episódio {capitulo.numero}…</p>}
+
+        {video.estado === 'erro' && (
+          <div className="anime-player-aviso">
+            <p className="erro">Não foi possível carregar o episódio {capitulo.numero}.</p>
+            <p className="suave pequeno">{video.mensagem}</p>
+            <button type="button" className="secundario" onClick={() => setTentativa((t) => t + 1)}>
+              Tentar de novo
+            </button>
+          </div>
+        )}
+
+        {video.estado === 'pronto' && escolhido && !falhaPlayer && (
+          <video
+            key={escolhido.url}
+            ref={elementoVideo}
+            src={escolhido.url}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={aoCarregarVideo}
+            onTimeUpdate={aoAvancar}
+            onEnded={aoTerminar}
+            onError={() => setFalhaNaChave(chave)}
+          />
+        )}
+
+        {falhaPlayer && (
+          <div className="anime-player-aviso">
+            <p className="erro">Este navegador não conseguiu tocar o vídeo.</p>
+            <p className="suave pequeno">O vídeo é HLS: o Safari do iPhone toca direto; outros navegadores podem não tocar.</p>
+            <button type="button" className="secundario" onClick={() => setTentativa((t) => t + 1)}>
+              Tentar de novo
+            </button>
+            {urlSite && (
+              <a href={urlSite} target="_blank" rel="noreferrer">
+                Abrir no site
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="anime-controles">
+        <h2 className="anime-episodio">{capitulo.titulo ?? `Episódio ${capitulo.numero}`}</h2>
+
+        {/* Áudio: só aparece quando o episódio tem mais de um */}
+        {videos.length > 1 && (
+          <div className="anime-audios">
+            {videos.map((v) => (
+              <button
+                key={v.audio}
+                type="button"
+                className={v === escolhido ? 'aba ativa' : 'aba'}
+                aria-pressed={v === escolhido}
+                onClick={() => trocarAudio(v.audio)}
+              >
+                {NOMES_AUDIO[v.audio] ?? v.audio}
+              </button>
+            ))}
+          </div>
+        )}
+        {videos.length === 1 && <p className="suave pequeno">Só {NOMES_AUDIO[videos[0].audio]?.toLowerCase() ?? videos[0].audio} neste episódio.</p>}
+
+        <div className="anime-navegacao">
+          <button type="button" className="secundario" disabled={!anterior} onClick={() => anterior && abrirEpisodio(anterior.numero)}>
+            ‹ Anterior
+          </button>
+          <button
+            type="button"
+            className={capitulo.lido ? 'marcado' : 'secundario'}
+            onClick={() => {
+              jaMarcou.current = capitulo.id
+              aoMarcar(capitulo, !capitulo.lido)
+            }}
+          >
+            {capitulo.lido ? '✓ Assistido' : 'Marcar assistido'}
+          </button>
+          <button type="button" className="secundario" disabled={!proximo} onClick={() => proximo && abrirEpisodio(proximo.numero)}>
+            Próximo ›
+          </button>
+        </div>
+
+        {aviso && (
+          <button type="button" className="aviso-flutuante" onClick={() => setAviso(null)}>
+            {aviso}
+          </button>
+        )}
+      </div>
+
+      <ul ref={elementoLista} className="anime-lista">
+        {capitulos.map((c) => (
+          <li key={c.id} ref={c.numero === numero ? itemAtual : undefined}>
+            <button
+              type="button"
+              className={c.numero === numero ? 'anime-item atual' : 'anime-item'}
+              onClick={() => abrirEpisodio(c.numero)}
+            >
+              <span className="anime-item-titulo">{c.titulo ?? `Episódio ${c.numero}`}</span>
+              {c.lido && <span className="anime-item-visto">✓</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </main>
+  )
+}

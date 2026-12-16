@@ -40,6 +40,8 @@ type Obra = {
   tem_novo: boolean
   ultima_leitura_em: string | null
   quente_ate: string | null
+  // Listas guardadas antes do anime existir não têm o campo: são mangá
+  tipo?: 'manga' | 'anime'
   fontes: Fonte[]
 }
 
@@ -135,13 +137,17 @@ function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
   const fracao = fracaoLida(obra)
   const quente = estaQuente(obra)
 
-  // "cap. 39 / 120 · 32%"
+  const anime = obra.tipo === 'anime'
+
+  // "cap. 39 / 120 · 32%" (no anime: "ep. 39 / 181 · 22%")
   const progresso =
     obra.capitulo_atual === null
       ? obra.total_capitulos
-        ? `${obra.total_capitulos} capítulos`
-        : 'sem capítulo lido'
-      : `cap. ${obra.capitulo_atual}${obra.total_capitulos ? ` / ${obra.total_capitulos}` : ''}` +
+        ? `${obra.total_capitulos} ${anime ? 'episódios' : 'capítulos'}`
+        : anime
+          ? 'nenhum episódio assistido'
+          : 'sem capítulo lido'
+      : `${anime ? 'ep.' : 'cap.'} ${obra.capitulo_atual}${obra.total_capitulos ? ` / ${obra.total_capitulos}` : ''}` +
         (fracao !== null ? ` · ${Math.round(fracao * 100)}%` : '')
 
   // A capa guardada no aparelho vale mais: abre sem internet e não gasta dados
@@ -157,6 +163,7 @@ function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
           {progresso}
           {quente && <span className="selo selo-hot">hot</span>}
           {obra.tem_novo && !quente && <span className="selo">novo</span>}
+          {anime && <span className="selo selo-anime">anime</span>}
         </span>
         {!link && <span className="suave pequeno">link ainda não encontrado</span>}
         {noAparelho && noAparelho.bytes > 0 && (
@@ -168,11 +175,12 @@ function ItemObra({ obra, noAparelho, capaLocal }: PropsItem) {
     </>
   )
 
-  // Obra com capítulos cadastrados (ou baixados) abre no leitor do app
+  // Obra com capítulos cadastrados (ou baixados) abre no leitor do app; anime
+  // abre no player
   if (obra.total_capitulos || (noAparelho?.capitulos ?? 0) > 0) {
     return (
       <li>
-        <a className="obra" href={`#/obra/${obra.id}`}>
+        <a className="obra" href={anime ? `#/anime/${obra.id}` : `#/obra/${obra.id}`}>
           {conteudo}
         </a>
       </li>
@@ -277,7 +285,7 @@ export function TelaBiblioteca() {
       cliente
         .from('obras')
         .select(
-          'id,titulo,titulo_normalizado,titulos_alternativos,status,capitulo_atual,total_capitulos,capa_path,tem_novo,ultima_leitura_em,quente_ate,fontes(url_obra,prioridade,ativa)',
+          'id,titulo,titulo_normalizado,titulos_alternativos,status,capitulo_atual,total_capitulos,capa_path,tem_novo,ultima_leitura_em,quente_ate,tipo,fontes(url_obra,prioridade,ativa)',
         )
         .order('titulo')
         .abortSignal(sinal)

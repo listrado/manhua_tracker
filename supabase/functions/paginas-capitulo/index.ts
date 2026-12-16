@@ -3,6 +3,9 @@
 //   GET /functions/v1/paginas-capitulo?capitulo_id=123
 //   -> { "capitulo_id": 123, "paginas": ["https://...", ...] }
 //
+// Em obra de anime o capítulo é um episódio e a resposta traz os vídeos:
+//   -> { "capitulo_id": 123, "videos": [{ "audio": "dublado", "url": "...m3u8" }] }
+//
 // Devolve só texto (JSON): a imagem em si nunca passa por aqui.
 //
 // Não é um proxy aberto: o chamador informa apenas o id de um capítulo; o
@@ -109,7 +112,25 @@ Deno.serve(async (pedido) => {
   const falhas: string[] = []
   for (const linha of linhas) {
     try {
-      const paginas = await montarAdaptador(linha.fontes.sites).listarPaginas(linha.url)
+      const adaptador = montarAdaptador(linha.fontes.sites)
+
+      // Site de anime: o "capítulo" é um episódio e a resposta traz os vídeos
+      // (um por áudio). O link do vídeo expira, então o navegador só guarda a
+      // resposta por 10 minutos.
+      if (adaptador.listarVideos) {
+        const videos = await adaptador.listarVideos(linha.url)
+        if (videos.length > 0) {
+          return responder(
+            { capitulo_id: Number(capituloId), videos, site: linha.fontes.sites.slug, url_site: linha.url },
+            200,
+            { 'Cache-Control': 'public, max-age=600' },
+          )
+        }
+        falhas.push(`${linha.fontes.sites.slug}: nenhum vídeo no ar`)
+        continue
+      }
+
+      const paginas = await adaptador.listarPaginas(linha.url)
       if (paginas.length > 0) {
         // A lista de um capítulo publicado não muda: o navegador guarda por um dia
         // paginas: endereço direto no site de origem.

@@ -185,6 +185,74 @@ export async function carregarEnderecosParaBaixar(capituloId: number): Promise<s
   return corpo.paginas_proxy
 }
 
+// Vídeos de um episódio de anime, um por áudio ("dublado", "legendado").
+// url_site: o episódio no site de origem, para abrir lá se o player falhar.
+export type VideoEpisodio = { audio: string; url: string; qualidades: string[] }
+type RespostaVideos = { videos?: VideoEpisodio[]; url_site?: string; erro?: string; falhas?: string[] }
+
+// Pergunta à Edge Function paginas-capitulo os vídeos do episódio. O link do
+// vídeo expira, então é pedido na hora de assistir (o navegador guarda a
+// resposta por 10 minutos).
+export async function carregarVideos(capituloId: number): Promise<{ videos: VideoEpisodio[]; urlSite: string | null }> {
+  let resposta: Response
+  let corpo: RespostaVideos
+  try {
+    ;[resposta, corpo] = await comPrazo(PRAZO_PAGINAS_MS, async (sinal) => {
+      const r = await fetch(`${URL_FUNCOES}/paginas-capitulo?capitulo_id=${capituloId}`, { headers: { apikey: CHAVE }, signal: sinal })
+      return [r, (await r.json()) as RespostaVideos] as const
+    })
+  } catch (erro) {
+    if (erro instanceof ErroSemRede || erro instanceof TypeError) throw new ErroSemRede('sem internet, ou ela não respondeu a tempo')
+    throw erro
+  }
+
+  if (!resposta.ok || !corpo.videos) {
+    throw new Error([corpo.erro ?? `Erro ${resposta.status}`, ...(corpo.falhas ?? [])].join(' — '))
+  }
+  return { videos: corpo.videos, urlSite: corpo.url_site ?? null }
+}
+
+// Onde o anime parou, guardado no aparelho: o episódio e o segundo dentro dele.
+export type PosicaoAnime = { numero: number; segundos: number }
+
+const chavePosicaoAnime = (obraId: number) => `manhua-anime-${obraId}`
+
+export function lerPosicaoAnime(obraId: number): PosicaoAnime | null {
+  try {
+    const dados = JSON.parse(localStorage.getItem(chavePosicaoAnime(obraId)) ?? 'null') as PosicaoAnime | null
+    return dados && Number.isFinite(dados.numero) ? dados : null
+  } catch {
+    return null
+  }
+}
+
+export function salvarPosicaoAnime(obraId: number, posicao: PosicaoAnime) {
+  try {
+    localStorage.setItem(chavePosicaoAnime(obraId), JSON.stringify(posicao))
+  } catch {
+    // Armazenamento indisponível (aba privada): segue sem lembrar a posição
+  }
+}
+
+// Áudio preferido ("dublado" ou "legendado"), o mesmo para todos os animes.
+const CHAVE_AUDIO = 'manhua-anime-audio'
+
+export function lerAudioPreferido(): string {
+  try {
+    return localStorage.getItem(CHAVE_AUDIO) ?? 'legendado'
+  } catch {
+    return 'legendado'
+  }
+}
+
+export function salvarAudioPreferido(audio: string) {
+  try {
+    localStorage.setItem(CHAVE_AUDIO, audio)
+  } catch {
+    // Armazenamento indisponível: vale só até fechar a página
+  }
+}
+
 // Números dos capítulos da obra que estão completos no aparelho.
 export async function numerosOffline(obraId: number): Promise<Set<number>> {
   const guardados = await capitulosDaObra(obraId).catch(() => new Map())
