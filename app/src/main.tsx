@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
+import { AvisoAtualizacao } from './componentes/AvisoAtualizacao'
 import './index.css'
 
 // Service Worker: guarda o app no aparelho para ele abrir sem internet.
@@ -16,5 +17,6 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
+    <AvisoAtualizacao />
   </StrictMode>,
 )

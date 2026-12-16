@@ -592,6 +592,30 @@ button.secundario.perigo {
   pointer-events: none;
 }
 
+/* Versão nova publicada: faixa no topo, com o botão de atualizar */
+.aviso-atualizacao {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 6px 6px 14px;
+  font-size: 0.9rem;
+  background: var(--cartao);
+  border: 1px solid var(--destaque);
+  border-radius: 999px;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+}
+
+.aviso-atualizacao button {
+  min-height: 34px;
+  padding: 4px 14px;
+  border-radius: 999px;
+}
+
 /* Erro ao salvar: aparece embaixo e some com um toque */
 .aviso-flutuante {
   position: fixed;

@@ -31,6 +31,9 @@ self.addEventListener('fetch', (evento) => {
   // Só cuida do que é do próprio app; o resto (banco, imagens, proxy) segue direto
   if (pedido.method !== 'GET' || endereco.origin !== self.location.origin) return
   if (!endereco.pathname.startsWith(new URL(self.registration.scope).pathname)) return
+  // Conferência de versão nova (AvisoAtualizacao): sempre a página publicada,
+  // nunca a guardada aqui
+  if (endereco.searchParams.has('versao')) return
 
   // A página: rede primeiro, cache como reserva
   if (pedido.mode === 'navigate') {
