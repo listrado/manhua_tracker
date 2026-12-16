@@ -724,10 +724,56 @@ button.secundario.perigo {
 
 /* 16:9 reservado antes de o vídeo carregar */
 .anime-player {
+  position: relative;
   display: grid;
   place-items: center;
   aspect-ratio: 16 / 9;
   background: #000;
+}
+
+/* Tela cheia (tecla 4): o player ocupa a tela toda */
+.anime-player:fullscreen {
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+}
+
+/* Aviso do atalho de teclado ("+10 s"), no meio do vídeo, some sozinho */
+.anime-dica {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  padding: 8px 16px;
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: #fff;
+  background: rgb(0 0 0 / 0.6);
+  border-radius: 10px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  animation: anime-dica-some 0.9s ease-out forwards;
+}
+
+@keyframes anime-dica-some {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Lembrete dos atalhos: só onde há teclado e mouse */
+.anime-atalhos {
+  margin: 0;
+}
+
+@media (hover: none) {
+  .anime-atalhos {
+    display: none;
+  }
 }
 
 .anime-player video {

@@ -34,6 +34,30 @@ const RETOMAR_FOLGA_FIM_S = 15
 // Ficou fora do app menos que isto: o vídeo continua como estava.
 const VOLTA_RAPIDA_MS = 5000
 
+// Atalhos de teclado (computador): setas pulam, espaço pausa, 1/2/3 escolhem
+// o tamanho do pulo e 4 liga/desliga a tela cheia. O pulo fica no aparelho.
+const PULOS: Record<string, number> = { '1': 5, '2': 10, '3': 15 }
+const CHAVE_PULO = 'manhua-anime-pulo'
+// Quanto tempo o aviso do atalho ("+10 s") fica sobre o vídeo
+const DICA_MS = 900
+
+function lerPulo(): number {
+  try {
+    const valor = Number(localStorage.getItem(CHAVE_PULO))
+    return Object.values(PULOS).includes(valor) ? valor : 10
+  } catch {
+    return 10
+  }
+}
+
+function salvarPulo(segundos: number) {
+  try {
+    localStorage.setItem(CHAVE_PULO, String(segundos))
+  } catch {
+    // Armazenamento indisponível: vale só até fechar a página
+  }
+}
+
 type EstadoVideo =
   | { estado: 'carregando' }
   | { estado: 'pronto'; videos: VideoEpisodio[]; urlSite: string | null }
@@ -69,8 +93,78 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
   // Pedido em que o <video> não conseguiu tocar o endereço
   const [falhaNaChave, setFalhaNaChave] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
-
+  const [pulo, setPulo] = useState(() => lerPulo())
+  // Aviso rápido do atalho sobre o vídeo ("+10 s", "Pulo: 5 s")
+  const [dica, setDica] = useState<{ texto: string; id: number } | null>(null)
+  const elementoPlayer = useRef<HTMLDivElement>(null)
   const elementoVideo = useRef<HTMLVideoElement>(null)
+
+  // Atalhos de teclado. Ficam na janela inteira (não só com o vídeo em foco) e
+  // cancelam o comportamento padrão: sem isso, com o vídeo em foco, o próprio
+  // player também pularia (pulo em dobro) e o espaço rolaria a página.
+  useEffect(() => {
+    const mostrar = (texto: string) => setDica({ texto, id: Date.now() })
+
+    const aoTeclar = (e: KeyboardEvent) => {
+      // Digitando num campo, ou com Ctrl/Alt/Cmd (atalhos do navegador): não mexe
+      const alvo = e.target as HTMLElement | null
+      if (alvo && (alvo.tagName === 'INPUT' || alvo.tagName === 'TEXTAREA' || alvo.tagName === 'SELECT' || alvo.isContentEditable)) return
+      if (e.ctrlKey || e.altKey || e.metaKey) return
+
+      const el = elementoVideo.current
+
+      if (e.key in PULOS) {
+        e.preventDefault()
+        setPulo(PULOS[e.key])
+        salvarPulo(PULOS[e.key])
+        mostrar(`Pulo: ${PULOS[e.key]} s`)
+        return
+      }
+
+      if (e.key === '4') {
+        e.preventDefault()
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+        else void elementoPlayer.current?.requestFullscreen().catch(() => {})
+        return
+      }
+
+      if (!el) return
+
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault()
+        e.stopPropagation()
+        const sinal = e.key === 'ArrowRight' ? 1 : -1
+        const fim = Number.isFinite(el.duration) ? el.duration : Infinity
+        el.currentTime = Math.min(fim, Math.max(0, el.currentTime + sinal * pulo))
+        mostrar(`${sinal > 0 ? '+' : '−'}${pulo} s`)
+        return
+      }
+
+      if (e.key === ' ' || e.code === 'Space') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (el.paused) {
+          void el.play().catch(() => {})
+          mostrar('▶')
+        } else {
+          el.pause()
+          mostrar('❚❚')
+        }
+      }
+    }
+
+    // Fase de captura: chega antes do controle do próprio <video>
+    window.addEventListener('keydown', aoTeclar, true)
+    return () => window.removeEventListener('keydown', aoTeclar, true)
+  }, [pulo])
+
+  // O aviso do atalho some sozinho
+  useEffect(() => {
+    if (!dica) return
+    const t = setTimeout(() => setDica(null), DICA_MS)
+    return () => clearTimeout(t)
+  }, [dica])
+
   const ultimoSalvo = useRef(0)
   const ultimoNoBanco = useRef(0)
   // Já marcou este episódio como assistido nesta sessão (não repete a cada segundo)
@@ -330,7 +424,12 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
       </header>
 
       {/* Player: proporção 16:9 reservada, para a página não pular ao carregar */}
-      <div className="anime-player">
+      <div className="anime-player" ref={elementoPlayer}>
+        {dica && (
+          <span key={dica.id} className="anime-dica" aria-live="polite">
+            {dica.texto}
+          </span>
+        )}
         {video.estado === 'carregando' && <p className="suave">Carregando episódio {capitulo.numero}…</p>}
 
         {video.estado === 'erro' && (
@@ -384,6 +483,9 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
 
       <div className="anime-controles">
         <h2 className="anime-episodio">{capitulo.titulo ?? `Episódio ${capitulo.numero}`}</h2>
+        <p className="suave pequeno anime-atalhos">
+          Teclado: ← → pulam {pulo} s · espaço pausa · 1/2/3 = pulo de 5/10/15 s · 4 = tela cheia
+        </p>
 
         {/* Áudio: só aparece quando o episódio tem mais de um */}
         {videos.length > 1 && (
