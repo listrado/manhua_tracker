@@ -67,6 +67,23 @@ async function assinarParaProxy(slug: string, paginas: string[]): Promise<string
   )
 }
 
+// Endereço do vídeo HLS passando pelo proxy, para navegador que não toca HLS
+// sozinho. A assinatura vale para a pasta do vídeo (a playlist aponta para os
+// pedaços por caminho relativo, todos dentro dela).
+//   https://akumast.net/i/<token>/h.jpg -> <proxy>/hls/<slug>/<assinatura>/akumast.net/i/<token>/h.jpg
+async function videoPeloProxy(slug: string, url: string): Promise<string | null> {
+  const segredo = Deno.env.get('PROXY_SEGREDO')
+  const proxy = Deno.env.get('PROXY_URL')
+  if (!segredo || !proxy) return null
+
+  const alvo = new URL(url)
+  const pasta = `${alvo.origin}${alvo.pathname.slice(0, alvo.pathname.lastIndexOf('/') + 1)}`
+  const chave = await crypto.subtle.importKey('raw', new TextEncoder().encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', chave, new TextEncoder().encode(`${slug}\n${pasta}`)))
+  const assinatura = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return `${proxy}/hls/${slug}/${assinatura}/${alvo.host}${alvo.pathname}${alvo.search}`
+}
+
 function montarAdaptador(site: Site): Adaptador {
   return criarAdaptador(site, http)
 }
@@ -118,7 +135,10 @@ Deno.serve(async (pedido) => {
       // (um por áudio). O link do vídeo expira, então o navegador só guarda a
       // resposta por 10 minutos.
       if (adaptador.listarVideos) {
-        const videos = await adaptador.listarVideos(linha.url)
+        const slug = linha.fontes.sites.slug
+        const videos = await Promise.all(
+          (await adaptador.listarVideos(linha.url)).map(async (v) => ({ ...v, url_proxy: await videoPeloProxy(slug, v.url) })),
+        )
         if (videos.length > 0) {
           return responder(
             { capitulo_id: Number(capituloId), videos, site: linha.fontes.sites.slug, url_site: linha.url },

@@ -6,8 +6,10 @@ import {
   lerAudioPreferido,
   lerPosicaoAnime,
   marcarLido,
+  posicaoMaisRecente,
   salvarAudioPreferido,
   salvarPosicaoAnime,
+  salvarProgressoNoBanco,
   type Capitulo,
   type ObraLeitor,
   type VideoEpisodio,
@@ -22,8 +24,10 @@ import { esquecerSenha } from '../lib/senha'
 // Passou desta fração do episódio (o resto costuma ser o encerramento): conta
 // como assistido.
 const FRACAO_ASSISTIDO = 0.9
-// De quanto em quanto tempo o ponto do vídeo é gravado no aparelho.
+// De quanto em quanto tempo o ponto do vídeo é gravado no aparelho e no banco
+// (ao pausar, sair do app ou trocar de episódio, grava na hora).
 const SALVAR_POSICAO_MS = 5000
+const SALVAR_NO_BANCO_MS = 20000
 // Ponto salvo muito no começo ou muito no fim não vale a pena retomar.
 const RETOMAR_MINIMO_S = 5
 const RETOMAR_FOLGA_FIM_S = 15
@@ -37,13 +41,21 @@ type EstadoVideo =
 
 const NOMES_AUDIO: Record<string, string> = { dublado: 'Dublado', legendado: 'Legendado' }
 
-// Episódio para abrir: o que estava sendo assistido; senão o primeiro não
-// assistido; senão o último.
-function episodioInicial(obraId: number, capitulos: Capitulo[]): number {
-  const salvo = lerPosicaoAnime(obraId)
-  if (salvo && capitulos.some((c) => c.numero === salvo.numero)) return salvo.numero
+// Episódio para abrir: o que estava sendo assistido (no aparelho ou, se for
+// mais recente, em outro aparelho, pelo banco); senão o primeiro não
+// assistido; senão o último. O ponto vencedor fica gravado no aparelho, que é
+// de onde o player o lê ao carregar o vídeo.
+function episodioInicial(obra: ObraLeitor, capitulos: Capitulo[]): number {
+  const salvo = posicaoMaisRecente(lerPosicaoAnime(obra.id), obra)
+  if (salvo && capitulos.some((c) => c.numero === salvo.numero)) {
+    salvarPosicaoAnime(obra.id, salvo)
+    return salvo.numero
+  }
   return (capitulos.find((c) => !c.lido) ?? capitulos[capitulos.length - 1]).numero
 }
+
+// O navegador toca HLS sozinho (Safari)? Os outros usam o hls.js pelo proxy.
+const TOCA_HLS_NATIVO = typeof document !== 'undefined' && document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== ''
 
 export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerderAcesso: () => void }) {
   const [obra, setObra] = useState<ObraLeitor | null>(null)
@@ -60,6 +72,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
 
   const elementoVideo = useRef<HTMLVideoElement>(null)
   const ultimoSalvo = useRef(0)
+  const ultimoNoBanco = useRef(0)
   // Já marcou este episódio como assistido nesta sessão (não repete a cada segundo)
   const jaMarcou = useRef<number | null>(null)
   // Ao acabar um episódio o próximo começa sozinho
@@ -75,7 +88,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         if (cancelado) return
         setObra(obra)
         setCapitulos(capitulos)
-        if (capitulos.length > 0) setNumero(episodioInicial(obraId, capitulos))
+        if (capitulos.length > 0) setNumero(episodioInicial(obra, capitulos))
       })
       .catch((e: Error) => {
         if (!cancelado) setErroObra({ mensagem: e.message, semRede: e instanceof ErroSemRede })
@@ -124,7 +137,12 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
       const el = elementoVideo.current
       if (document.visibilityState === 'hidden') {
         saiuEm = Date.now()
-        if (el && numero !== null && el.currentTime > 0) salvarPosicaoAnime(obraId, { numero, segundos: el.currentTime })
+        if (el && numero !== null && el.currentTime > 0) {
+          // No aparelho e no banco (para continuar de outro aparelho)
+          const posicao = { numero, segundos: el.currentTime, em: new Date().toISOString() }
+          salvarPosicaoAnime(obraId, posicao)
+          void salvarProgressoNoBanco(obraId, posicao).catch(() => {})
+        }
         return
       }
       // Voltou. Uma olhada rápida (menos de 5 s) não derruba nada
@@ -153,6 +171,39 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
   const videos = video.estado === 'pronto' ? video.videos : []
   const escolhido = videos.find((v) => v.audio === audio) ?? videos[0] ?? null
 
+  // Navegador sem HLS próprio (Chrome, Opera, Firefox no computador): o hls.js
+  // toca o vídeo pelo proxy, que dá a permissão (CORS) que o servidor de vídeo
+  // não dá. Só é baixado nesses navegadores.
+  const urlProxy = TOCA_HLS_NATIVO ? null : (escolhido?.url_proxy ?? null)
+  const semCaminho = !TOCA_HLS_NATIVO && escolhido !== null && !urlProxy
+  useEffect(() => {
+    const el = elementoVideo.current
+    if (!urlProxy || !el) return
+    let cancelado = false
+    let hls: { destroy: () => void } | null = null
+
+    void import('hls.js').then(({ default: Hls }) => {
+      if (cancelado) return
+      if (!Hls.isSupported()) {
+        setFalhaNaChave(chave)
+        return
+      }
+      const instancia = new Hls()
+      hls = instancia
+      instancia.on(Hls.Events.ERROR, (_evento, dados) => {
+        if (dados.fatal) setFalhaNaChave(chave)
+      })
+      instancia.loadSource(urlProxy)
+      instancia.attachMedia(el)
+    })
+
+    return () => {
+      cancelado = true
+      hls?.destroy()
+    }
+    // falhaPlayer: ao falhar, o <video> sai da tela e o hls.js é desligado
+  }, [urlProxy, chave, falhaPlayer])
+
   // Marca ou desmarca o episódio como assistido
   const aoMarcar = useCallback(
     (alvo: Capitulo, lido: boolean) => {
@@ -175,10 +226,21 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
     [aoPerderAcesso],
   )
 
+  // Grava onde parou: no aparelho sempre; no banco quando "noBanco" (pausou,
+  // saiu do app, trocou de episódio) ou a cada SALVAR_NO_BANCO_MS tocando.
+  // Falha no banco (sem internet) não atrapalha: fica o do aparelho.
+  function guardarPonto(episodio: number, segundos: number, noBanco: boolean) {
+    const posicao = { numero: episodio, segundos, em: new Date().toISOString() }
+    salvarPosicaoAnime(obraId, posicao)
+    if (!noBanco && Date.now() - ultimoNoBanco.current < SALVAR_NO_BANCO_MS) return
+    ultimoNoBanco.current = Date.now()
+    void salvarProgressoNoBanco(obraId, posicao).catch(() => {})
+  }
+
   function abrirEpisodio(novo: number) {
     jaMarcou.current = null
     ultimoSalvo.current = 0
-    salvarPosicaoAnime(obraId, { numero: novo, segundos: 0 })
+    guardarPonto(novo, 0, true)
     setNumero(novo)
   }
 
@@ -214,7 +276,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
 
     if (Date.now() - ultimoSalvo.current > SALVAR_POSICAO_MS) {
       ultimoSalvo.current = Date.now()
-      salvarPosicaoAnime(obraId, { numero: capitulo.numero, segundos: el.currentTime })
+      guardarPonto(capitulo.numero, el.currentTime, false)
     }
 
     if (el.duration > 0 && el.currentTime / el.duration >= FRACAO_ASSISTIDO && jaMarcou.current !== capitulo.id) {
@@ -281,26 +343,33 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
           </div>
         )}
 
-        {video.estado === 'pronto' && escolhido && !falhaPlayer && (
+        {video.estado === 'pronto' && escolhido && !falhaPlayer && !semCaminho && (
           <video
             key={escolhido.url}
             ref={elementoVideo}
-            src={escolhido.url}
+            src={TOCA_HLS_NATIVO ? escolhido.url : undefined}
             controls
             playsInline
             preload="metadata"
             onLoadedMetadata={aoCarregarVideo}
             onTimeUpdate={aoAvancar}
-            onPause={(e) => salvarPosicaoAnime(obraId, { numero: capitulo.numero, segundos: e.currentTarget.currentTime })}
+            onPause={(e) => {
+              // O "pause" do fim do episódio não conta: quem grava ali é o próximo episódio
+              if (!e.currentTarget.ended) guardarPonto(capitulo.numero, e.currentTarget.currentTime, true)
+            }}
             onEnded={aoTerminar}
             onError={() => setFalhaNaChave(chave)}
           />
         )}
 
-        {falhaPlayer && (
+        {(falhaPlayer || (video.estado === 'pronto' && semCaminho)) && (
           <div className="anime-player-aviso">
-            <p className="erro">Este navegador não conseguiu tocar o vídeo.</p>
-            <p className="suave pequeno">O vídeo é HLS: o Safari do iPhone toca direto; outros navegadores podem não tocar.</p>
+            <p className="erro">Não foi possível tocar o vídeo.</p>
+            <p className="suave pequeno">
+              {semCaminho
+                ? 'Este navegador precisa do proxy de vídeo, que não respondeu. No Safari do iPhone o vídeo toca direto.'
+                : 'O link do vídeo pode ter expirado: tente de novo.'}
+            </p>
             <button type="button" className="secundario" onClick={() => setTentativa((t) => t + 1)}>
               Tentar de novo
             </button>

@@ -18,6 +18,10 @@ export type ObraLeitor = {
   capitulo_atual: number | null
   capa_path?: string | null
   tipo?: 'manga' | 'manhua' | 'manhwa' | 'anime'
+  // Anime: onde parou, gravado por qualquer aparelho (o mais recente vence)
+  progresso_episodio?: number | null
+  progresso_segundos?: number | null
+  progresso_em?: string | null
 }
 export type Capitulo = { id: number; numero: number; titulo: string | null; lido: boolean }
 
@@ -44,7 +48,7 @@ async function carregarObraDaRede(obraId: number, sinal: AbortSignal): Promise<O
 
   const { data, error } = await supabase
     .from('obras')
-    .select('id,titulo,capitulo_atual,capa_path,tipo')
+    .select('id,titulo,capitulo_atual,capa_path,tipo,progresso_episodio,progresso_segundos,progresso_em')
     .eq('id', obraId)
     .abortSignal(sinal)
     .retry(false)
@@ -201,7 +205,9 @@ export async function carregarEnderecosParaBaixar(capituloId: number): Promise<s
 
 // Vídeos de um episódio de anime, um por áudio ("dublado", "legendado").
 // url_site: o episódio no site de origem, para abrir lá se o player falhar.
-export type VideoEpisodio = { audio: string; url: string; qualidades: string[] }
+// url_proxy: o mesmo vídeo pelo proxy (Cloudflare Worker), para o navegador
+// que não toca HLS sozinho e usa o hls.js, que precisa de CORS.
+export type VideoEpisodio = { audio: string; url: string; url_proxy?: string | null; qualidades: string[] }
 type RespostaVideos = { videos?: VideoEpisodio[]; url_site?: string; erro?: string; falhas?: string[] }
 
 // Pergunta à Edge Function paginas-capitulo os vídeos do episódio. O link do
@@ -235,8 +241,35 @@ export async function carregarVideos(
   return { videos: corpo.videos, urlSite: corpo.url_site ?? null }
 }
 
-// Onde o anime parou, guardado no aparelho: o episódio e o segundo dentro dele.
-export type PosicaoAnime = { numero: number; segundos: number }
+// Onde o anime parou: o episódio, o segundo dentro dele e quando foi gravado
+// (em; posições antigas não têm). Fica no aparelho e no banco.
+export type PosicaoAnime = { numero: number; segundos: number; em?: string }
+
+// Grava no banco onde o anime parou, para continuar de outro aparelho. A
+// senha de acesso vai junto; o banco só aceita se for mais recente que o salvo.
+export async function salvarProgressoNoBanco(obraId: number, posicao: PosicaoAnime): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado')
+  const { error } = await supabase.rpc('salvar_progresso_anime', {
+    p_senha: lerSenhaGuardada() ?? '',
+    p_obra_id: obraId,
+    p_episodio: posicao.numero,
+    p_segundos: posicao.segundos,
+    p_em: posicao.em ?? new Date().toISOString(),
+  })
+  if (error?.code === '28P01') throw new ErroSenhaIncorreta(error.message)
+  if (error) throw new Error(error.message)
+}
+
+// A posição mais recente entre a do aparelho e a do banco.
+export function posicaoMaisRecente(local: PosicaoAnime | null, obra: ObraLeitor): PosicaoAnime | null {
+  const doBanco: PosicaoAnime | null =
+    obra.progresso_episodio != null && obra.progresso_em
+      ? { numero: Number(obra.progresso_episodio), segundos: Number(obra.progresso_segundos ?? 0), em: obra.progresso_em }
+      : null
+  if (!doBanco) return local
+  if (!local?.em) return doBanco
+  return new Date(doBanco.em!).getTime() > new Date(local.em).getTime() ? doBanco : local
+}
 
 const chavePosicaoAnime = (obraId: number) => `manhua-anime-${obraId}`
 
@@ -249,9 +282,10 @@ export function lerPosicaoAnime(obraId: number): PosicaoAnime | null {
   }
 }
 
+// Grava no aparelho, com a hora (para comparar com a do banco).
 export function salvarPosicaoAnime(obraId: number, posicao: PosicaoAnime) {
   try {
-    localStorage.setItem(chavePosicaoAnime(obraId), JSON.stringify(posicao))
+    localStorage.setItem(chavePosicaoAnime(obraId), JSON.stringify({ ...posicao, em: posicao.em ?? new Date().toISOString() }))
   } catch {
     // Armazenamento indisponível (aba privada): segue sem lembrar a posição
   }

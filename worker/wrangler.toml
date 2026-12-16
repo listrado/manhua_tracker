@@ -19,6 +19,7 @@ SITES = '''
   "manganato":         { "referer": "https://www.manganato.gg/",   "dominios": ["2xstorage.com"] },
   "kingofshojo":       { "referer": "https://kingofshojo.com/",    "dominios": ["kingofshojo.com", "ibb.co"] },
   "arenascans":        { "referer": "https://arenascan.com/",      "dominios": ["arenascan.com"] },
-  "manhwa-manhua-top": { "referer": "https://manhuatop.org/",      "dominios": ["manhuatop.org"] }
+  "manhwa-manhua-top": { "referer": "https://manhuatop.org/",      "dominios": ["manhuatop.org"] },
+  "animefire":         { "referer": "https://animefire.one/",      "dominios": ["akumast.net"] }
 }
 '''

@@ -57,6 +57,52 @@ async function assinaturaValida(segredo: string, slug: string, url: string, assi
   return crypto.subtle.verify('HMAC', chave, bytes, new TextEncoder().encode(`${slug}\n${url}`))
 }
 
+// Vídeo HLS de anime, para o navegador que não toca HLS sozinho (só o Safari
+// toca). Nele o player (hls.js) baixa a playlist e os pedaços do vídeo por
+// fetch, e o servidor de vídeo não devolve CORS para o app: passa por aqui.
+//
+//   GET /hls/<slug>/<assinatura>/<host>/<caminho...>
+//
+// A assinatura vale para a PASTA do vídeo ("https://<host>/i/<token>/"): a
+// playlist aponta para os pedaços por caminho relativo, que o navegador resolve
+// em cima deste mesmo endereço, então playlist e pedaços passam todos por aqui
+// sem reescrever nada. Fora da pasta assinada, recusa.
+async function video(endereco: URL, env: Env, cors: Record<string, string>): Promise<Response> {
+  const [, , slug, assinatura, host, ...resto] = endereco.pathname.split('/')
+  if (!slug || !assinatura || !host || resto.length === 0) return erro(400, 'Endereço inválido', cors)
+
+  const site = (JSON.parse(env.SITES) as Record<string, ConfigSite>)[slug]
+  const dominioAceito = site?.dominios.some((d) => host === d || host.endsWith(`.${d}`))
+  if (!site || !dominioAceito) return erro(403, 'Domínio não permitido para este site', cors)
+
+  // A pasta assinada é tudo menos o último pedaço do caminho da playlist
+  // principal; pedidos de dentro de subpastas dela também valem
+  const alvo = `https://${host}/${resto.join('/')}${endereco.search}`
+  let pasta = `https://${host}/`
+  let valida = false
+  for (let i = 0; i < resto.length && !valida; i++) {
+    pasta += `${resto[i]}/`
+    valida = await assinaturaValida(env.PROXY_SEGREDO, slug, pasta, assinatura)
+  }
+  if (!valida) return erro(403, 'Assinatura inválida', cors)
+
+  let origem: Response
+  try {
+    origem = await fetch(alvo, { headers: { Referer: site.referer, 'User-Agent': USER_AGENT } })
+  } catch {
+    return erro(504, 'A origem não respondeu', cors)
+  }
+  if (!origem.ok) return erro(origem.status, `A origem respondeu ${origem.status}`, cors)
+
+  // Repassa o corpo em stream, sem transformar
+  const cabecalhos = new Headers(cors)
+  cabecalhos.set('Content-Type', origem.headers.get('Content-Type') ?? 'application/octet-stream')
+  cabecalhos.set('Cache-Control', 'private, max-age=3600')
+  const tamanho = origem.headers.get('Content-Length')
+  if (tamanho) cabecalhos.set('Content-Length', tamanho)
+  return new Response(origem.body, { status: 200, headers: cabecalhos })
+}
+
 export default {
   async fetch(pedido: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const cors = cabecalhosCors(pedido, env)
@@ -66,6 +112,7 @@ export default {
     if (pedido.method !== 'GET') return erro(405, 'Só GET', cors)
 
     const endereco = new URL(pedido.url)
+    if (endereco.pathname.startsWith('/hls/')) return video(endereco, env, cors)
     if (endereco.pathname !== '/img') return erro(404, 'Não encontrado', cors)
 
     // Parâmetros
