@@ -40,6 +40,8 @@ const PULOS: Record<string, number> = { '1': 5, '2': 10, '3': 15 }
 const CHAVE_PULO = 'manhua-anime-pulo'
 // Quanto tempo o aviso do atalho ("+10 s") fica sobre o vídeo
 const DICA_MS = 900
+// Mouse parado por este tempo com o vídeo tocando: some a barra e o cursor
+const PARADO_MS = 2500
 
 function lerPulo(): number {
   try {
@@ -157,6 +159,47 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
     window.addEventListener('keydown', aoTeclar, true)
     return () => window.removeEventListener('keydown', aoTeclar, true)
   }, [pulo])
+
+  // Barra do player e cursor somem com o mouse parado e o vídeo tocando. O
+  // navegador sozinho não faz isso direito: com o vídeo em foco (depois de um
+  // clique) a barra fica presa, e na tela cheia do quadro (tecla 4) o cursor
+  // não some. Só no computador (com mouse); no iPhone o player fica como é.
+  const [ocioso, setOcioso] = useState(false)
+  const temPlayer = obra !== null && capitulos.length > 0
+  useEffect(() => {
+    const player = elementoPlayer.current
+    if (!player || !window.matchMedia('(hover: hover)').matches) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const agendar = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const el = elementoVideo.current
+        if (el && !el.paused) setOcioso(true)
+      }, PARADO_MS)
+    }
+    const mexeu = () => {
+      setOcioso(false)
+      agendar()
+    }
+    const pausou = () => {
+      clearTimeout(timer)
+      setOcioso(false)
+    }
+
+    player.addEventListener('mousemove', mexeu)
+    player.addEventListener('mousedown', mexeu)
+    // play/pause do <video> não sobem pela página: captura no quadro do player
+    player.addEventListener('play', agendar, true)
+    player.addEventListener('pause', pausou, true)
+    return () => {
+      clearTimeout(timer)
+      player.removeEventListener('mousemove', mexeu)
+      player.removeEventListener('mousedown', mexeu)
+      player.removeEventListener('play', agendar, true)
+      player.removeEventListener('pause', pausou, true)
+    }
+  }, [temPlayer])
 
   // O aviso do atalho some sozinho
   useEffect(() => {
@@ -424,7 +467,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
       </header>
 
       {/* Player: proporção 16:9 reservada, para a página não pular ao carregar */}
-      <div className="anime-player" ref={elementoPlayer}>
+      <div className={ocioso ? 'anime-player ocioso' : 'anime-player'} ref={elementoPlayer}>
         {dica && (
           <span key={dica.id} className="anime-dica" aria-live="polite">
             {dica.texto}
@@ -447,7 +490,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
             key={escolhido.url}
             ref={elementoVideo}
             src={TOCA_HLS_NATIVO ? escolhido.url : undefined}
-            controls
+            controls={!ocioso}
             playsInline
             preload="metadata"
             onLoadedMetadata={aoCarregarVideo}

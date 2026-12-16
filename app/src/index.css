@@ -755,6 +755,12 @@ button.secundario.perigo {
   background: #000;
 }
 
+/* Mouse parado com o vídeo tocando: cursor some (a barra some pelo app) */
+.anime-player.ocioso,
+.anime-player.ocioso video {
+  cursor: none;
+}
+
 /* Tela cheia (tecla 4): o player ocupa a tela toda */
 .anime-player:fullscreen {
   aspect-ratio: auto;
