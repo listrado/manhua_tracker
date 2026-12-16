@@ -27,6 +27,8 @@ const SALVAR_POSICAO_MS = 5000
 // Ponto salvo muito no começo ou muito no fim não vale a pena retomar.
 const RETOMAR_MINIMO_S = 5
 const RETOMAR_FOLGA_FIM_S = 15
+// Ficou fora do app menos que isto: o vídeo continua como estava.
+const VOLTA_RAPIDA_MS = 5000
 
 type EstadoVideo =
   | { estado: 'carregando' }
@@ -98,7 +100,8 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
     if (capituloId === null) return
     let cancelado = false
 
-    carregarVideos(capituloId)
+    // Nova tentativa (ou volta do segundo plano): link novo, sem a cópia do navegador
+    carregarVideos(capituloId, tentativa > 0)
       .then(({ videos, urlSite }) => {
         if (!cancelado) setResultado({ chave, video: { estado: 'pronto', videos, urlSite } })
       })
@@ -108,7 +111,32 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
     return () => {
       cancelado = true
     }
-  }, [capituloId, chave])
+  }, [capituloId, chave, tentativa])
+
+  // Saiu do app (outra conversa, tela bloqueada): o iPhone suspende o vídeo e,
+  // na volta, o player fica preso na conexão derrubada — o play não faz nada.
+  // Ao sair, guarda o segundo exato; ao voltar com o vídeo pausado, pede um
+  // link novo e monta o player de novo, no mesmo ponto.
+  useEffect(() => {
+    let saiuEm = 0
+
+    const aoMudarVisibilidade = () => {
+      const el = elementoVideo.current
+      if (document.visibilityState === 'hidden') {
+        saiuEm = Date.now()
+        if (el && numero !== null && el.currentTime > 0) salvarPosicaoAnime(obraId, { numero, segundos: el.currentTime })
+        return
+      }
+      // Voltou. Uma olhada rápida (menos de 5 s) não derruba nada
+      if (saiuEm === 0 || Date.now() - saiuEm < VOLTA_RAPIDA_MS) return
+      saiuEm = 0
+      if (el && !el.paused) return
+      setTentativa((t) => t + 1)
+    }
+
+    document.addEventListener('visibilitychange', aoMudarVisibilidade)
+    return () => document.removeEventListener('visibilitychange', aoMudarVisibilidade)
+  }, [obraId, numero])
 
   const video: EstadoVideo = resultado?.chave === chave ? resultado.video : { estado: 'carregando' }
   const falhaPlayer = falhaNaChave === chave
@@ -263,6 +291,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
             preload="metadata"
             onLoadedMetadata={aoCarregarVideo}
             onTimeUpdate={aoAvancar}
+            onPause={(e) => salvarPosicaoAnime(obraId, { numero: capitulo.numero, segundos: e.currentTarget.currentTime })}
             onEnded={aoTerminar}
             onError={() => setFalhaNaChave(chave)}
           />

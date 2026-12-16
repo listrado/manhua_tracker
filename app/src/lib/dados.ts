@@ -207,12 +207,21 @@ type RespostaVideos = { videos?: VideoEpisodio[]; url_site?: string; erro?: stri
 // Pergunta à Edge Function paginas-capitulo os vídeos do episódio. O link do
 // vídeo expira, então é pedido na hora de assistir (o navegador guarda a
 // resposta por 10 minutos).
-export async function carregarVideos(capituloId: number): Promise<{ videos: VideoEpisodio[]; urlSite: string | null }> {
+// semCache: ignora a resposta guardada pelo navegador e pede um link novo (o
+// guardado pode ter expirado, por exemplo depois de o app ficar em segundo plano).
+export async function carregarVideos(
+  capituloId: number,
+  semCache = false,
+): Promise<{ videos: VideoEpisodio[]; urlSite: string | null }> {
   let resposta: Response
   let corpo: RespostaVideos
   try {
     ;[resposta, corpo] = await comPrazo(PRAZO_PAGINAS_MS, async (sinal) => {
-      const r = await fetch(`${URL_FUNCOES}/paginas-capitulo?capitulo_id=${capituloId}`, { headers: { apikey: CHAVE }, signal: sinal })
+      const r = await fetch(`${URL_FUNCOES}/paginas-capitulo?capitulo_id=${capituloId}`, {
+        headers: { apikey: CHAVE },
+        signal: sinal,
+        cache: semCache ? 'no-store' : 'default',
+      })
       return [r, (await r.json()) as RespostaVideos] as const
     })
   } catch (erro) {
