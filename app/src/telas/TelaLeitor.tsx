@@ -3,6 +3,7 @@ import { assinarDownload, baixarObra, estadoDoDownload, pararDownload } from '..
 import {
   carregarObraECapitulos,
   carregarPaginas,
+  definirTipo,
   ErroSenhaIncorreta,
   lerModoAutomatico,
   lerPosicao,
@@ -12,7 +13,9 @@ import {
   salvarModoAutomatico,
   salvarPosicao,
   salvarToqueRola,
+  TIPOS,
   type Capitulo,
+  type TipoObra,
   type ObraLeitor,
   type PaginaCapitulo,
   type Posicao,
@@ -643,6 +646,24 @@ export function TelaLeitor({ obraId, aoPerderAcesso }: { obraId: number; aoPerde
   }
 
   // Libera o espaço desta obra no aparelho (pede um segundo toque para confirmar)
+  // Tipo da obra, trocado pelo menu (null = cópia antiga, sem o campo)
+  const [tipoTrocado, setTipoTrocado] = useState<TipoObra | null>(null)
+  const tipo = tipoTrocado ?? obra?.tipo ?? null
+
+  function trocarTipo(novo: TipoObra) {
+    const anterior = tipo
+    setTipoTrocado(novo)
+    definirTipo(obraId, novo).catch((e: Error) => {
+      setTipoTrocado(anterior)
+      if (e instanceof ErroSenhaIncorreta) {
+        esquecerSenha()
+        aoPerderAcesso()
+        return
+      }
+      setAviso(`Não foi possível trocar o tipo: ${e.message}`)
+    })
+  }
+
   function liberarEspaco() {
     if (!confirmarApagar) {
       setConfirmarApagar(true)
@@ -740,6 +761,24 @@ export function TelaLeitor({ obraId, aoPerderAcesso }: { obraId: number; aoPerde
               </option>
             ))}
           </select>
+
+          {/* Tipo da obra (a etiqueta e o filtro da biblioteca). A
+              classificação automática pode errar: aqui se corrige */}
+          {!semRede && (
+            <select
+              className="menu-linha"
+              aria-label="Tipo da obra"
+              value={tipo ?? ''}
+              onChange={(e) => trocarTipo(e.target.value as TipoObra)}
+            >
+              {tipo === null && <option value="">Tipo…</option>}
+              {TIPOS.filter((t) => t.id !== 'anime').map((t) => (
+                <option key={t.id} value={t.id}>
+                  Tipo: {t.nome}
+                </option>
+              ))}
+            </select>
+          )}
 
           {/* Como os capítulos são marcados como lidos */}
           <button

@@ -11,12 +11,26 @@ import { lerSenhaGuardada } from './senha'
 import { supabase } from './supabase'
 
 // capa_path: cópias guardadas antes de a capa existir aqui não têm o campo
-export type ObraLeitor = { id: number; titulo: string; capitulo_atual: number | null; capa_path?: string | null }
+// tipo: cópias guardadas antes dos tipos existirem também não têm
+export type ObraLeitor = {
+  id: number
+  titulo: string
+  capitulo_atual: number | null
+  capa_path?: string | null
+  tipo?: 'manga' | 'manhua' | 'manhwa' | 'anime'
+}
 export type Capitulo = { id: number; numero: number; titulo: string | null; lido: boolean }
 
 const URL_FUNCOES = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1`
 const CHAVE = import.meta.env.VITE_SUPABASE_ANON_KEY as string
-export const URL_CAPAS = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/manhua-capas/`
+const URL_CAPAS = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/manhua-capas/`
+
+// Endereço da capa. As obras importadas têm a miniatura no Storage (capa_path
+// é o caminho lá dentro); as adicionadas pelo app guardam o endereço completo
+// da capa no site de origem.
+export function urlDaCapa(capaPath: string): string {
+  return /^https?:\/\//.test(capaPath) ? capaPath : URL_CAPAS + capaPath
+}
 
 // Prazo para abrir a obra pela rede. Se ela está baixada, a cópia do aparelho
 // serve de reserva e o prazo é curto; senão, espera um pouco mais.
@@ -30,7 +44,7 @@ async function carregarObraDaRede(obraId: number, sinal: AbortSignal): Promise<O
 
   const { data, error } = await supabase
     .from('obras')
-    .select('id,titulo,capitulo_atual,capa_path')
+    .select('id,titulo,capitulo_atual,capa_path,tipo')
     .eq('id', obraId)
     .abortSignal(sinal)
     .retry(false)
@@ -93,7 +107,7 @@ export async function carregarObraECapitulos(
 
 // Baixa a capa da obra e guarda no aparelho, para a biblioteca mostrá-la sem internet.
 export async function baixarCapa(obraId: number, capaPath: string): Promise<void> {
-  const resposta = await comPrazo(PRAZO_OBRA_SEM_COPIA_MS, (sinal) => fetch(URL_CAPAS + capaPath, { signal: sinal }))
+  const resposta = await comPrazo(PRAZO_OBRA_SEM_COPIA_MS, (sinal) => fetch(urlDaCapa(capaPath), { signal: sinal }))
   if (!resposta.ok) throw new Error(`a capa respondeu ${resposta.status}`)
 
   const dados = await resposta.arrayBuffer()
@@ -251,6 +265,54 @@ export function salvarAudioPreferido(audio: string) {
   } catch {
     // Armazenamento indisponível: vale só até fechar a página
   }
+}
+
+// Tipos de obra. O anime abre no player; os demais, no leitor.
+export type TipoObra = 'manga' | 'manhua' | 'manhwa' | 'anime'
+export const TIPOS: { id: TipoObra; nome: string }[] = [
+  { id: 'manhua', nome: 'Manhua' },
+  { id: 'manhwa', nome: 'Manhwa' },
+  { id: 'manga', nome: 'Mangá' },
+  { id: 'anime', nome: 'Anime' },
+]
+
+// Sites cadastrados (de onde dá para adicionar obra pelo link)
+export type SiteCadastrado = { slug: string; nome: string; dominios: string[]; adaptador: string }
+
+export async function listarSites(): Promise<SiteCadastrado[]> {
+  if (!supabase) throw new Error('Supabase não configurado')
+  const { data, error } = await supabase.from('sites').select('slug,nome,dominios,adaptador').eq('ativo', true).order('nome').retry(false)
+  if (error) throw new Error(error.message)
+  return data as SiteCadastrado[]
+}
+
+// Adiciona uma obra pelo link dela num site cadastrado. Quem lê o site e grava
+// é a Edge Function adicionar-obra; a senha de acesso vai junto.
+export async function adicionarObra(
+  url: string,
+  tipo: TipoObra,
+  status: 'lendo' | 'nao_iniciada',
+): Promise<{ obra_id: number; titulo: string; capitulos: number; tipo: TipoObra }> {
+  const resposta = await comPrazo(60000, (sinal) =>
+    fetch(`${URL_FUNCOES}/adicionar-obra`, {
+      method: 'POST',
+      headers: { apikey: CHAVE, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ senha: lerSenhaGuardada() ?? '', url, tipo, status }),
+      signal: sinal,
+    }),
+  )
+  const corpo = (await resposta.json()) as { obra_id: number; titulo: string; capitulos: number; tipo: TipoObra; erro?: string }
+  if (resposta.status === 403) throw new ErroSenhaIncorreta(corpo.erro ?? 'Senha incorreta')
+  if (!resposta.ok) throw new Error(corpo.erro ?? `Erro ${resposta.status}`)
+  return corpo
+}
+
+// Troca o tipo de uma obra (a classificação automática pode errar).
+export async function definirTipo(obraId: number, tipo: TipoObra): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado')
+  const { error } = await supabase.rpc('definir_tipo', { p_senha: lerSenhaGuardada() ?? '', p_obra_id: obraId, p_tipo: tipo })
+  if (error?.code === '28P01') throw new ErroSenhaIncorreta(error.message)
+  if (error) throw new Error(error.message)
 }
 
 // Números dos capítulos da obra que estão completos no aparelho.

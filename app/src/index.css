@@ -281,9 +281,143 @@ button.secundario.perigo {
   border-color: #6b2b31;
 }
 
-/* Marca os animes na lista (abrem no player, não no leitor) */
+/* Etiqueta do tipo da obra: uma cor por tipo */
+.selo-tipo {
+  font-weight: 500;
+}
+
 .selo-anime {
   background: #8a5cf6;
+}
+
+.selo-manhua {
+  background: #b7791f;
+}
+
+.selo-manhwa {
+  background: #2b8a8a;
+}
+
+.selo-manga {
+  background: #5b6472;
+}
+
+/* Filtro por tipo: fileira de botões pequenos que rola para o lado se faltar espaço */
+.filtro-tipo {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.chip {
+  flex: none;
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--texto-suave);
+  background: var(--cartao);
+  border: 1px solid var(--borda);
+  border-radius: 999px;
+}
+
+.chip.ligado {
+  color: #fff;
+  background: var(--destaque);
+  border-color: var(--destaque);
+}
+
+/* Logo à esquerda, "+ Adicionar" à direita */
+.linha-cabecalho {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.botao-adicionar {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 0.9rem;
+}
+
+.botao-adicionar.ligado {
+  border-color: var(--destaque);
+}
+
+/* Painel "Adicionar obra" */
+.painel-adicionar {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 12px;
+  padding: 14px;
+  background: var(--cartao);
+  border: 1px solid var(--borda);
+  border-radius: 12px;
+}
+
+.painel-cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.painel-fechar {
+  min-height: 36px;
+  width: 36px;
+  padding: 0;
+}
+
+.lista-sites {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lista-sites a {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  color: var(--texto);
+  text-decoration: none;
+  font-weight: 600;
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+}
+
+.lista-sites a .selo {
+  justify-self: start;
+  margin-left: 0;
+}
+
+/* Site do link colado */
+.lista-sites a.atual {
+  border-color: var(--destaque);
+}
+
+.painel-linha {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.painel-linha select {
+  flex: 1;
+  min-height: 44px;
+  padding: 6px 8px;
+  font: inherit;
+  color: var(--texto);
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+}
+
+.painel-adicionar a {
+  color: var(--destaque);
 }
 
 /* Logo: "Listrado" em vermelho, "Reader" em azul */

@@ -14,7 +14,8 @@ import {
   type Criterio,
   type Ordenacao,
 } from '../lib/ordenacao'
-import { guardarCapasQueFaltam, URL_CAPAS, type Capitulo, type ObraLeitor } from '../lib/dados'
+import { PainelAdicionar } from '../componentes/PainelAdicionar'
+import { guardarCapasQueFaltam, TIPOS, urlDaCapa, type Capitulo, type ObraLeitor, type TipoObra } from '../lib/dados'
 import {
   apagarCapitulos,
   apagarObra,
@@ -54,7 +55,7 @@ type Obra = {
   ultima_leitura_em: string | null
   quente_ate: string | null
   // Listas guardadas antes do anime existir não têm o campo: são mangá
-  tipo?: 'manga' | 'anime'
+  tipo?: TipoObra
   fontes: Fonte[]
 }
 
@@ -67,6 +68,29 @@ const ABAS: { id: Aba; nome: string }[] = [
   { id: 'nao_iniciada', nome: 'Ler depois' },
   { id: 'baixadas', nome: 'Baixadas' },
 ]
+
+const NOME_DO_TIPO = Object.fromEntries(TIPOS.map((t) => [t.id, t.nome])) as Record<TipoObra, string>
+
+// Filtro por tipo, guardado no aparelho ('todos' = sem filtro)
+type FiltroTipo = TipoObra | 'todos'
+const CHAVE_FILTRO_TIPO = 'manhua-filtro-tipo'
+
+function lerFiltroTipo(): FiltroTipo {
+  try {
+    const valor = localStorage.getItem(CHAVE_FILTRO_TIPO)
+    return TIPOS.some((t) => t.id === valor) ? (valor as TipoObra) : 'todos'
+  } catch {
+    return 'todos'
+  }
+}
+
+function salvarFiltroTipo(filtro: FiltroTipo) {
+  try {
+    localStorage.setItem(CHAVE_FILTRO_TIPO, filtro)
+  } catch {
+    // Armazenamento indisponível: vale só até fechar a página
+  }
+}
 
 // Quanto a biblioteca espera pelo servidor antes de entrar no modo offline
 const PRAZO_MS = 8000
@@ -245,7 +269,7 @@ function ItemObra({ obra, noAparelho, capaLocal, extra }: PropsItem) {
         (fracao !== null ? ` · ${Math.round(fracao * 100)}%` : '')
 
   // A capa guardada no aparelho vale mais: abre sem internet e não gasta dados
-  const capa = capaLocal ?? (obra.capa_path ? URL_CAPAS + obra.capa_path : null)
+  const capa = capaLocal ?? (obra.capa_path ? urlDaCapa(obra.capa_path) : null)
 
   const conteudo = (
     <>
@@ -257,7 +281,7 @@ function ItemObra({ obra, noAparelho, capaLocal, extra }: PropsItem) {
           {progresso}
           {quente && <span className="selo selo-hot">hot</span>}
           {obra.tem_novo && !quente && <span className="selo">novo</span>}
-          {anime && <span className="selo selo-anime">anime</span>}
+          <span className={`selo selo-tipo selo-${obra.tipo ?? 'manga'}`}>{NOME_DO_TIPO[obra.tipo ?? 'manga']}</span>
         </span>
         {!link && <span className="suave pequeno">link ainda não encontrado</span>}
         {noAparelho && noAparelho.bytes > 0 && (
@@ -309,6 +333,8 @@ export function TelaBiblioteca() {
   const [capas, setCapas] = useState<Map<number, string>>(() => new Map())
   // Muda a cada exclusão na aba "Baixadas": relê o que está no aparelho
   const [versaoAparelho, setVersaoAparelho] = useState(0)
+  const [filtroTipo, setFiltroTipo] = useState<FiltroTipo>(() => lerFiltroTipo())
+  const [adicionando, setAdicionando] = useState(false)
 
   // Modo offline: sem internet, só as obras baixadas aparecem
   const [modoOffline, setModoOffline] = useState(false)
@@ -429,6 +455,7 @@ export function TelaBiblioteca() {
     const termo = normalizar(busca)
 
     const filtradas = (obras ?? []).filter((obra) => {
+      if (filtroTipo !== 'todos' && (obra.tipo ?? 'manga') !== filtroTipo) return false
       if (modoOffline || aba === 'baixadas') {
         // Conta também obra só com capítulo incompleto: ela ocupa espaço
         if ((noAparelho?.get(obra.id)?.bytes ?? 0) === 0) return false
@@ -441,10 +468,12 @@ export function TelaBiblioteca() {
     })
 
     return ordenar(filtradas, ordenacao)
-  }, [obras, aba, busca, ordenacao, esconderEmDia, modoOffline, noAparelho])
+  }, [obras, aba, busca, ordenacao, esconderEmDia, modoOffline, noAparelho, filtroTipo])
 
-  const totalBaixadas = (obras ?? []).filter((o) => (noAparelho?.get(o.id)?.bytes ?? 0) > 0).length
-  const total = (id: Aba) => (id === 'baixadas' ? totalBaixadas : (obras ?? []).filter((o) => o.status === id).length)
+  // As contagens das abas seguem o filtro de tipo
+  const doTipo = (obras ?? []).filter((o) => filtroTipo === 'todos' || (o.tipo ?? 'manga') === filtroTipo)
+  const totalBaixadas = doTipo.filter((o) => (noAparelho?.get(o.id)?.bytes ?? 0) > 0).length
+  const total = (id: Aba) => (id === 'baixadas' ? totalBaixadas : doTipo.filter((o) => o.status === id).length)
   // Espaço ocupado por tudo o que está baixado
   const bytesNoAparelho = [...(noAparelho?.values() ?? [])].reduce((soma, r) => soma + r.bytes, 0)
   // Aba "Baixadas" (ou modo offline, que só mostra as baixadas): cada obra vem
@@ -456,9 +485,22 @@ export function TelaBiblioteca() {
   return (
     <main className="biblioteca">
       <header className="topo">
-        <h1 className="cabecalho-logo">
-          <Logo />
-        </h1>
+        <div className="linha-cabecalho">
+          <h1 className="cabecalho-logo">
+            <Logo />
+          </h1>
+          {/* Adicionar obra pelo link (precisa de internet: o servidor lê o site) */}
+          {!modoOffline && (
+            <button
+              type="button"
+              className={adicionando ? 'secundario botao-adicionar ligado' : 'secundario botao-adicionar'}
+              aria-expanded={adicionando}
+              onClick={() => setAdicionando(!adicionando)}
+            >
+              + Adicionar
+            </button>
+          )}
+        </div>
 
         {modoOffline && (
           <div className="faixa-offline" role="status">
@@ -525,6 +567,24 @@ export function TelaBiblioteca() {
           </nav>
         )}
 
+        {/* Filtro por tipo: todos, manhua, manhwa, mangá ou anime */}
+        <div className="filtro-tipo" role="group" aria-label="Filtrar por tipo">
+          {[{ id: 'todos' as const, nome: 'Todos' }, ...TIPOS].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={t.id === filtroTipo ? 'chip ligado' : 'chip'}
+              aria-pressed={t.id === filtroTipo}
+              onClick={() => {
+                setFiltroTipo(t.id)
+                salvarFiltroTipo(t.id)
+              }}
+            >
+              {t.nome}
+            </button>
+          ))}
+        </div>
+
         {/* Ordenação: o critério e o sentido (de cima para baixo ou o contrário) */}
         <div className="ordenacao">
           <select
@@ -555,6 +615,10 @@ export function TelaBiblioteca() {
           </button>
         </div>
       </header>
+
+      {adicionando && !modoOffline && (
+        <PainelAdicionar aoFechar={() => setAdicionando(false)} aoAdicionar={() => setTentativa((t) => t + 1)} />
+      )}
 
       {carregando && <p className="suave aviso">Carregando…</p>}
 
