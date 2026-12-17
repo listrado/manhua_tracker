@@ -84,8 +84,19 @@ function episodioInicial(obra: ObraLeitor, capitulos: Capitulo[]): number {
   return (capitulos.find((c) => !c.lido) ?? capitulos[capitulos.length - 1]).numero
 }
 
-// O navegador toca HLS sozinho (Safari)? Os outros usam o hls.js pelo proxy.
-const TOCA_HLS_NATIVO = typeof document !== 'undefined' && document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== ''
+// Toca o HLS pelo player do próprio navegador só no Safari/iPhone (onde ele é
+// confiável) ou quando não há MediaSource para o hls.js. O Chrome/Edge/Opera
+// recentes também dizem que tocam HLS sozinhos, mas o player deles parava a
+// cada 1 a 3 minutos sem chance de recuperação (visto no Opera, 2026-12-17):
+// neles vai sempre o hls.js pelo proxy, que insiste e se recupera.
+const TOCA_HLS_NATIVO = (() => {
+  if (typeof document === 'undefined') return false
+  if (document.createElement('video').canPlayType('application/vnd.apple.mpegurl') === '') return false
+  const ua = navigator.userAgent
+  const safari = /Safari/.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Android/.test(ua)
+  const semMediaSource = !('MediaSource' in window) && !('ManagedMediaSource' in window)
+  return safari || /iPhone|iPad|iPod/.test(ua) || semMediaSource
+})()
 
 export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerderAcesso: () => void }) {
   const [obra, setObra] = useState<ObraLeitor | null>(null)
@@ -351,7 +362,10 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         // sobra tempo para tentar de novo sem o vídeo parar
         maxBufferLength: 600,
         maxMaxBufferLength: 600,
-        maxBufferSize: 300 * 1000 * 1000,
+        // O navegador limita a memória do vídeo (~150 MB no Chromium): fica abaixo
+        // disso e descarta o que já passou (mais de 90 s atrás) para abrir espaço
+        maxBufferSize: 100 * 1000 * 1000,
+        backBufferLength: 90,
       })
       hls = instancia
       // Recuperações nesta montagem do player; volta a zero quando um pedaço chega
