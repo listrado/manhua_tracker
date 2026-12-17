@@ -42,6 +42,10 @@ const CHAVE_PULO = 'manhua-anime-pulo'
 const DICA_MS = 900
 // Mouse parado por este tempo com o vídeo tocando: some a barra e o cursor
 const PARADO_MS = 2500
+// Player (hls.js) que não se recupera sozinho é remontado com link novo; mais
+// que isto de vezes nesta janela de tempo, desiste e mostra o erro
+const RECARGAS_MAXIMO = 3
+const RECARGAS_JANELA_MS = 2 * 60 * 1000
 
 function lerPulo(): number {
   try {
@@ -100,6 +104,8 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
   const [dica, setDica] = useState<{ texto: string; id: number } | null>(null)
   const elementoPlayer = useRef<HTMLDivElement>(null)
   const elementoVideo = useRef<HTMLVideoElement>(null)
+  // Quando o player foi remontado por erro (para não ficar em laço)
+  const recargas = useRef<number[]>([])
 
   // Atalhos de teclado. Ficam na janela inteira (não só com o vídeo em foco) e
   // cancelam o comportamento padrão: sem isso, com o vídeo em foco, o próprio
@@ -325,10 +331,51 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         setFalhaNaChave(chave)
         return
       }
-      const instancia = new Hls()
+      // Mais paciência que o padrão com cada pedaço do vídeo: pela rede de
+      // casa/celular, um pedaço às vezes demora ou falha uma vez, e o padrão
+      // desistia e parava o vídeo a cada 1 a 3 minutos (visto em 2026-12-17)
+      const insistir = {
+        maxTimeToFirstByteMs: 15000,
+        maxLoadTimeMs: 60000,
+        timeoutRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+        errorRetry: { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+      }
+      const instancia = new Hls({
+        fragLoadPolicy: { default: insistir },
+        playlistLoadPolicy: { default: insistir },
+        manifestLoadPolicy: { default: insistir },
+      })
       hls = instancia
+      // Recuperações nesta montagem do player; volta a zero quando um pedaço chega
+      let recuperacoes = 0
+
+      instancia.on(Hls.Events.FRAG_LOADED, () => {
+        recuperacoes = 0
+      })
+
       instancia.on(Hls.Events.ERROR, (_evento, dados) => {
-        if (dados.fatal) setFalhaNaChave(chave)
+        if (!dados.fatal) return
+
+        // 1º e 2º erro grave: recupera ali mesmo, do ponto onde está
+        if (recuperacoes < 2) {
+          recuperacoes++
+          if (dados.type === Hls.ErrorTypes.MEDIA_ERROR) instancia.recoverMediaError()
+          else instancia.startLoad(el.currentTime)
+          return
+        }
+
+        // Continua falhando: link novo do vídeo, do mesmo segundo, já tocando.
+        // Se isso já aconteceu 3 vezes em 2 minutos, desiste e mostra o erro.
+        const agora = Date.now()
+        recargas.current = recargas.current.filter((t) => agora - t < RECARGAS_JANELA_MS)
+        if (recargas.current.length >= RECARGAS_MAXIMO || numero === null) {
+          setFalhaNaChave(chave)
+          return
+        }
+        recargas.current.push(agora)
+        salvarPosicaoAnime(obraId, { numero, segundos: el.currentTime })
+        tocarAoCarregar.current = !el.paused || el.readyState < 3
+        setTentativa((t) => t + 1)
       })
       instancia.loadSource(urlProxy)
       instancia.attachMedia(el)
@@ -339,7 +386,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
       hls?.destroy()
     }
     // falhaPlayer: ao falhar, o <video> sai da tela e o hls.js é desligado
-  }, [urlProxy, chave, falhaPlayer])
+  }, [urlProxy, chave, falhaPlayer, obraId, numero])
 
   // Marca ou desmarca o episódio como assistido
   const aoMarcar = useCallback(
