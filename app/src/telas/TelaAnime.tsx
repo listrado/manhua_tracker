@@ -98,6 +98,8 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
   const [tentativa, setTentativa] = useState(0)
   // Pedido em que o <video> não conseguiu tocar o endereço
   const [falhaNaChave, setFalhaNaChave] = useState<string | null>(null)
+  // Código técnico da última falha (aparece na tela de erro, para diagnóstico)
+  const [detalheFalha, setDetalheFalha] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
   const [pulo, setPulo] = useState(() => lerPulo())
   // Aviso rápido do atalho sobre o vídeo ("+10 s", "Pulo: 5 s")
@@ -324,6 +326,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
     if (!urlProxy || !el) return
     let cancelado = false
     let hls: { destroy: () => void } | null = null
+    let removerErroDoVideo = () => {}
 
     void import('hls.js').then(({ default: Hls }) => {
       if (cancelado) return
@@ -344,22 +347,37 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         fragLoadPolicy: { default: insistir },
         playlistLoadPolicy: { default: insistir },
         manifestLoadPolicy: { default: insistir },
+        // Carrega bem à frente (até 10 min, ou ~300 MB): se um pedaço falhar,
+        // sobra tempo para tentar de novo sem o vídeo parar
+        maxBufferLength: 600,
+        maxMaxBufferLength: 600,
+        maxBufferSize: 300 * 1000 * 1000,
       })
       hls = instancia
       // Recuperações nesta montagem do player; volta a zero quando um pedaço chega
       let recuperacoes = 0
 
+      // A playlist oferece o vídeo em AV1 e em H.264. O H.264 é mais leve de
+      // decodificar e funciona em todo navegador: fica com a melhor versão
+      // H.264, quando existe
+      instancia.on(Hls.Events.MANIFEST_PARSED, (_evento, dados) => {
+        let melhor = -1
+        dados.levels.forEach((nivel, i) => {
+          const h264 = (nivel.videoCodec ?? nivel.attrs?.CODECS ?? '').includes('avc1')
+          if (h264 && (melhor < 0 || nivel.height > dados.levels[melhor].height)) melhor = i
+        })
+        if (melhor >= 0) instancia.currentLevel = melhor
+      })
+
       instancia.on(Hls.Events.FRAG_LOADED, () => {
         recuperacoes = 0
       })
 
-      instancia.on(Hls.Events.ERROR, (_evento, dados) => {
-        if (!dados.fatal) return
-
+      const falhar = (detalhe: string, media: boolean) => {
         // 1º e 2º erro grave: recupera ali mesmo, do ponto onde está
         if (recuperacoes < 2) {
           recuperacoes++
-          if (dados.type === Hls.ErrorTypes.MEDIA_ERROR) instancia.recoverMediaError()
+          if (media) instancia.recoverMediaError()
           else instancia.startLoad(el.currentTime)
           return
         }
@@ -369,6 +387,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         const agora = Date.now()
         recargas.current = recargas.current.filter((t) => agora - t < RECARGAS_JANELA_MS)
         if (recargas.current.length >= RECARGAS_MAXIMO || numero === null) {
+          setDetalheFalha(detalhe)
           setFalhaNaChave(chave)
           return
         }
@@ -376,13 +395,25 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
         salvarPosicaoAnime(obraId, { numero, segundos: el.currentTime })
         tocarAoCarregar.current = !el.paused || el.readyState < 3
         setTentativa((t) => t + 1)
+      }
+
+      instancia.on(Hls.Events.ERROR, (_evento, dados) => {
+        if (dados.fatal) falhar(`${dados.type} / ${dados.details}`, dados.type === Hls.ErrorTypes.MEDIA_ERROR)
       })
+
+      // Erro do próprio <video> (ex.: pedaço que não decodificou): também passa
+      // pela recuperação, em vez de parar na hora
+      const aoErroDoVideo = () => falhar(`video / código ${el.error?.code ?? '?'}`, true)
+      el.addEventListener('error', aoErroDoVideo)
+      removerErroDoVideo = () => el.removeEventListener('error', aoErroDoVideo)
+
       instancia.loadSource(urlProxy)
       instancia.attachMedia(el)
     })
 
     return () => {
       cancelado = true
+      removerErroDoVideo()
       hls?.destroy()
     }
     // falhaPlayer: ao falhar, o <video> sai da tela e o hls.js é desligado
@@ -547,7 +578,8 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
               if (!e.currentTarget.ended) guardarPonto(capitulo.numero, e.currentTarget.currentTime, true)
             }}
             onEnded={aoTerminar}
-            onError={() => setFalhaNaChave(chave)}
+            // Com o hls.js, o erro do vídeo passa pela recuperação (no efeito do hls.js)
+            onError={TOCA_HLS_NATIVO ? () => setFalhaNaChave(chave) : undefined}
           />
         )}
 
@@ -559,6 +591,7 @@ export function TelaAnime({ obraId, aoPerderAcesso }: { obraId: number; aoPerder
                 ? 'Este navegador precisa do proxy de vídeo, que não respondeu. No Safari do iPhone o vídeo toca direto.'
                 : 'O link do vídeo pode ter expirado: tente de novo.'}
             </p>
+            {detalheFalha && <p className="suave pequeno">Detalhe: {detalheFalha}</p>}
             <button type="button" className="secundario" onClick={() => setTentativa((t) => t + 1)}>
               Tentar de novo
             </button>
